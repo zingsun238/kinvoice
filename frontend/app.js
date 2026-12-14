@@ -146,6 +146,18 @@
       const hz = Number(speakerProfile.pitch_hz || 175);
       utter.pitch = Math.max(0.65, Math.min(1.4, hz / 165.0));
       utter.rate = Math.max(0.82, Math.min(1.2, Number(speakerProfile.speaking_rate || 1.0)));
+      const wantsMale = speakerProfile.gender_hint === "male" || hz < 155;
+      if (wantsMale) {
+        const voices = window.speechSynthesis.getVoices() || [];
+        const langPrefix = isZh ? "zh" : "en";
+        const maleVoice = voices.find(
+          (v) =>
+            v.lang &&
+            v.lang.toLowerCase().startsWith(langPrefix) &&
+            /(male|daniel|alex|aaron|fred|reed|yunjian|yunxi|kangkang|sinji|rocko|eddy)/i.test(v.name)
+        );
+        if (maleVoice) utter.voice = maleVoice;
+      }
     }
     window.speechSynthesis.speak(utter);
   }
