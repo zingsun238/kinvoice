@@ -85,6 +85,10 @@ class UpdateLocationPayload(BaseModel):
     location_area: str = Field(..., min_length=2, max_length=120)
 
 
+class UpdateLanguagePayload(BaseModel):
+    preferred_lang: str = Field(..., min_length=2, max_length=16)
+
+
 class NextCheckinQuestionPayload(BaseModel):
     lens: str = "auto"
     selected_news_id: str | None = None
@@ -323,6 +327,41 @@ async def api_update_user_location(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     news_topics = await biographer.fetch_area_news_topics(updated, force_refresh=True)
     return {"user": updated, "area_news_topics": news_topics}
+
+
+@app.patch("/api/users/{user_id}/language")
+async def api_update_user_language(
+    user_id: str,
+    payload: UpdateLanguagePayload,
+    request: Request,
+) -> dict[str, Any]:
+    _require_self(request, user_id)
+    try:
+        updated = db.update_user_language(user_id, payload.preferred_lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    news_topics = await biographer.fetch_area_news_topics(updated, force_refresh=True)
+    nxt = await biographer.generate_biographer_checkin_prompt(updated, lens="auto")
+    pq_id = nxt["pending_question"]["id"] if nxt["pending_question"] else None
+    interviewer_voice = {
+        "matched_neural_voice": "zh-CN-XiaoxiaoMultilingualNeural" if updated["preferred_lang"] == "zh" else "en-US-AvaMultilingualNeural",
+        "pitch_adjust": "+0Hz",
+        "rate_adjust": "+0%",
+    }
+    audio_url = await voice_engine.synthesize_twin_speech(nxt["prompt_text"], interviewer_voice)
+    turn = db.record_checkin_turn(
+        user_id=user_id,
+        role="interviewer",
+        content_text=nxt["prompt_text"],
+        linked_pending_question_id=pq_id,
+        audio_url=audio_url,
+        meta=nxt.get("meta"),
+    )
+    return {
+        "user": updated,
+        "area_news_topics": news_topics,
+        "checkin_turn": turn,
+    }
 
 
 # ---------- Voice Enrollment, STT & TTS Audio Endpoints ----------
@@ -613,13 +652,14 @@ async def api_add_manual_memory(
     if payload.allowed_tiers:
         topic, _, valid_until = ai_engine.classify_clause_baseline(payload.fact_summary)
         occ_at, _ = ai_engine.resolve_event_occurred_at(payload.fact_summary, user)
+        bilingual_fact = await ai_engine.ensure_bilingual_summary(payload.fact_summary)
         mem = db.add_memory(
             owner_user_id=user_id,
-            fact_summary=payload.fact_summary,
+            fact_summary=bilingual_fact,
             verbatim_quote=payload.fact_summary,
             topic=topic,
             allowed_tiers=payload.allowed_tiers,
-            keywords=ai_engine.extract_keywords(payload.fact_summary),
+            keywords=ai_engine.extract_keywords(bilingual_fact),
             source="manual",
             occurred_at=occ_at,
             valid_until=valid_until,

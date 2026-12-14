@@ -139,16 +139,101 @@ def active_ai_mode() -> dict[str, str]:
     }
 
 
+_TRANSLATION_CACHE: dict[tuple[str, str], str] = {}
+
+
 def contains_cjk(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", text))
 
 
-def detect_reply_language(message_text: str, owner: dict[str, Any], edge_note: str = "") -> str:
+async def translate_text(text: str, target_lang: str) -> str:
+    """Translate text into 'en' or 'zh' using Gemini (if configured) or free Google Translate GTX endpoint."""
+    clean = (text or "").strip()
+    if not clean or target_lang not in ("en", "zh"):
+        return clean
+    if target_lang == "zh" and contains_cjk(clean) and not re.search(r"[a-zA-Z]{4,}", clean):
+        return clean
+    if target_lang == "en" and not contains_cjk(clean):
+        return clean
+
+    cache_key = (clean, target_lang)
+    if cache_key in _TRANSLATION_CACHE:
+        return _TRANSLATION_CACHE[cache_key]
+
+    translated: str | None = None
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if api_key:
+        lang_name = "natural Simplified Chinese (Mandarin)" if target_lang == "zh" else "natural English"
+        prompt = (
+            f"Translate the following personal memo or question into {lang_name}. "
+            f"Preserve first-person voice, dates, and names. Return ONLY the translated text.\n\n{clean}"
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key},
+                    json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}},
+                )
+                resp.raise_for_status()
+                cand = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if cand:
+                    translated = cand
+        except Exception:
+            translated = None
+
+    if not translated:
+        tl = "zh-CN" if target_lang == "zh" else "en"
+        try:
+            async with httpx.AsyncClient(timeout=3.5) as client:
+                resp = await client.get(
+                    "https://translate.googleapis.com/translate_a/single",
+                    params={"client": "gtx", "sl": "auto", "tl": tl, "dt": "t", "q": clean},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, list) and data and isinstance(data[0], list):
+                        joined = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+                        if joined.strip():
+                            translated = joined.strip()
+        except Exception:
+            translated = None
+
+    result = translated or clean
+    _TRANSLATION_CACHE[cache_key] = result
+    return result
+
+
+async def ensure_bilingual_summary(summary: str) -> str:
+    """Ensure newly stored memos have both English and Chinese versions separated by ' || '."""
+    clean = (summary or "").strip()
+    if not clean or "||" in clean:
+        return clean
+    if contains_cjk(clean):
+        en_part = await translate_text(clean, "en")
+        if en_part and en_part != clean and not contains_cjk(en_part):
+            return f"{en_part} || {clean}"
+        return clean
+    zh_part = await translate_text(clean, "zh")
+    if zh_part and zh_part != clean and contains_cjk(zh_part):
+        return f"{clean} || {zh_part}"
+    return clean
+
+
+def detect_reply_language(
+    message_text: str,
+    owner: dict[str, Any],
+    edge_note: str = "",
+    querier: dict[str, Any] | None = None,
+) -> str:
+    if querier:
+        q_pref = (querier.get("preferred_lang") or "").lower()
+        if q_pref in ("zh", "en"):
+            return q_pref
     note_lower = (edge_note or "").lower()
     if "mandarin" in note_lower or "chinese" in note_lower or "中文" in note_lower or "普通话" in note_lower:
         if not re.search(r"\benglish only\b", note_lower):
-            # Still mirror pure English if user specifically asks in English unless Mandarin is strongly requested,
-            # or use bilingual/zh naturally
             if contains_cjk(message_text):
                 return "zh"
     if contains_cjk(message_text):
@@ -525,14 +610,15 @@ async def extract_and_store_checkin_memories(
 
     if gemini_clauses:
         for item in gemini_clauses:
-            summary = item.get("fact_summary", "").strip() or answer_text.strip()
+            raw_summary = item.get("fact_summary", "").strip() or answer_text.strip()
+            summary = await ensure_bilingual_summary(raw_summary)
             topic = item.get("topic", "daily_life")
             raw_tiers = [t for t in item.get("allowed_tiers", []) if t in db.VALID_TIERS]
             if not raw_tiers:
-                _, raw_tiers, _ = classify_clause_baseline(summary)
-            final_tiers = apply_group_policies_to_tiers(summary, raw_tiers, policies)
+                _, raw_tiers, _ = classify_clause_baseline(raw_summary)
+            final_tiers = apply_group_policies_to_tiers(raw_summary, raw_tiers, policies)
             kws = extract_keywords(summary)
-            occ_at, _ = resolve_event_occurred_at(summary, user)
+            occ_at, _ = resolve_event_occurred_at(raw_summary, user)
             mem = db.add_memory(
                 owner_user_id=user["id"],
                 fact_summary=summary,
@@ -561,7 +647,8 @@ async def extract_and_store_checkin_memories(
                     baseline_tiers = [*baseline_tiers, asker_tier]
 
             final_tiers = apply_group_policies_to_tiers(enriched_clause, baseline_tiers, policies)
-            kws = extract_keywords(enriched_clause)
+            bilingual_summary = await ensure_bilingual_summary(enriched_clause)
+            kws = extract_keywords(bilingual_summary)
             if linked_question:
                 for qkw in extract_keywords(linked_question["question_text"]):
                     if qkw not in kws:
@@ -569,7 +656,7 @@ async def extract_and_store_checkin_memories(
             occ_at, _ = resolve_event_occurred_at(clause, user)
             mem = db.add_memory(
                 owner_user_id=user["id"],
-                fact_summary=enriched_clause,
+                fact_summary=bilingual_summary,
                 verbatim_quote=clause,
                 topic=topic,
                 allowed_tiers=final_tiers,
@@ -798,7 +885,7 @@ async def generate_virtual_twin_response(
     resolved_tier = access_ctx["tier"]
     edge_note = access_ctx["edge_custom_note"]
     policy = access_ctx["policy"]
-    lang = detect_reply_language(message_text, owner, edge_note)
+    lang = detect_reply_language(message_text, owner, edge_note, querier=querier)
 
     is_general = _is_general_catchup_query(message_text)
     query_concepts = _matched_concepts(message_text)
@@ -854,6 +941,14 @@ async def generate_virtual_twin_response(
                 "queued_question": queued_q,
             }
 
+    # Translate any single-language memo into the target listener's preferred language
+    localized_selected: list[dict[str, Any]] = []
+    for m in selected:
+        fact = (m.get("fact_summary") or "").strip()
+        if "||" not in fact:
+            fact = await translate_text(fact, lang)
+        localized_selected.append({**m, "fact_summary": fact})
+
     # Built-in Zero-Key Bilingual Persona Composer
     reply_text = _compose_bilingual_persona_reply(
         owner=owner,
@@ -861,7 +956,7 @@ async def generate_virtual_twin_response(
         resolved_tier=resolved_tier,
         edge_note=edge_note,
         lang=lang,
-        selected_memories=selected,
+        selected_memories=localized_selected,
         is_general=is_general,
         missing_answer=missing_answer,
         partial_only=partial_only,

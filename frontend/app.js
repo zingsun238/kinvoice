@@ -248,6 +248,7 @@
 
   function renderHeaderUser() {
     const pill = document.getElementById("auth-user-pill");
+    const langSel = document.getElementById("user-lang-select");
     const u = state.currentUser;
     if (!pill || !u) return;
     pill.innerHTML = `
@@ -255,6 +256,9 @@
       <span>${escapeHtml(u.display_name)}</span>
       <span style="color:var(--ink-tertiary); font-weight:500;">@${escapeHtml(u.handle)}</span>
     `;
+    if (langSel) {
+      langSel.value = u.preferred_lang || "bilingual";
+    }
   }
 
   function connectLiveReminderStream(userId) {
@@ -1580,6 +1584,32 @@
       dirSearchInput.addEventListener("input", () => {
         clearTimeout(dirTimer);
         dirTimer = setTimeout(() => loadDirectory(dirSearchInput.value.trim()), 220);
+      });
+    }
+
+    const userLangSel = document.getElementById("user-lang-select");
+    if (userLangSel) {
+      userLangSel.addEventListener("change", async () => {
+        if (!state.currentUser) return;
+        const preferred_lang = userLangSel.value;
+        try {
+          const resp = await apiFetch(`/api/users/${state.currentUser.id}/language`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ preferred_lang }),
+          });
+          state.currentUser = resp.user;
+          state.areaNewsTopics = resp.area_news_topics || [];
+          renderAreaNewsTopics(state.areaNewsTopics);
+          await loadCheckinState();
+          if (state.selectedPeerId) {
+            await loadTwinChatThread(state.selectedPeerId);
+          }
+          const label = preferred_lang === "zh" ? "中文 (Mandarin)" : preferred_lang === "en" ? "English" : "Bilingual (EN + 中文)";
+          showToast(`Language preference updated to ${label}!`);
+        } catch (err) {
+          showToast(`Language update error: ${err.message}`);
+        }
       });
     }
 

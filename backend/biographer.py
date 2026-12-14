@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 
-from . import db
+from . import ai_engine, db
 
 NEWS_CACHE_TTL_SEC = 900.0  # 15 minutes
 _NEWS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -328,7 +328,8 @@ async def _fetch_single_rss(client: httpx.AsyncClient, query: str, scope_label: 
 async def fetch_area_news_topics(user: dict[str, Any], force_refresh: bool = False) -> list[dict[str, Any]]:
     """Fetch 4-6 diverse, safe, real-world headlines across Nearby City, State/Region, and Country."""
     loc = parse_location_parts(user)
-    use_zh = bool(loc["is_zh_region"]) or user.get("preferred_lang") == "zh"
+    pref_lang = user.get("preferred_lang", "bilingual")
+    use_zh = True if pref_lang == "zh" else (False if pref_lang == "en" else bool(loc["is_zh_region"]))
     cache_key = f"{loc['full']}|{'zh' if use_zh else 'en'}"
 
     now = time.time()
@@ -519,7 +520,7 @@ def _craft_news_biographer_question(
     return f"{en_q} {zh_hooks.get(theme, zh_hooks['city_life_general'])}"
 
 
-def _craft_memory_followup_question(
+async def _craft_memory_followup_question(
     user: dict[str, Any],
     memories: list[dict[str, Any]],
     recent_interviewer_blob: str,
@@ -534,6 +535,10 @@ def _craft_memory_followup_question(
         parts = [p.strip() for p in raw_summary.split("||")]
         en_fact = parts[0]
         zh_fact = parts[1] if len(parts) > 1 else parts[0]
+        if pref == "zh" and not _contains_cjk(zh_fact):
+            zh_fact = await ai_engine.translate_text(zh_fact, "zh")
+        elif pref == "en" and _contains_cjk(en_fact):
+            en_fact = await ai_engine.translate_text(en_fact, "en")
         anchor_preview = (zh_fact if pref == "zh" else en_fact)[:48]
 
         # Skip if we literally just probed this exact memory snippet in recent turns
@@ -694,20 +699,26 @@ async def generate_biographer_checkin_prompt(
             "colleague": "同事",
         }.get(pq["asker_tier_snapshot"], "亲友")
 
+        q_text_display = pq["question_text"]
+        if pref_lang == "zh" and not _contains_cjk(q_text_display):
+            q_text_display = await ai_engine.translate_text(q_text_display, "zh")
+        elif pref_lang == "en" and _contains_cjk(q_text_display):
+            q_text_display = await ai_engine.translate_text(q_text_display, "en")
+
         if pref_lang == "zh":
             prompt_text = (
                 f"作为您的生活传记访谈官，咱们先回应最关心您的人：您的{tier_zh} {asker} 之前找过您的分身，问了一个备忘里还没有答案的问题——"
-                f"“{pq['question_text']}” 这件事最新进展如何，背后有什么细节要我一并记下来吗？"
+                f"“{q_text_display}” 这件事最新进展如何，背后有什么细节要我一并记下来吗？"
             )
         elif pref_lang == "en":
             prompt_text = (
                 f"A good biographer starts with the people asking after you: your {tier_en} {asker} asked your twin earlier, "
-                f"\"{pq['question_text']}\" — what's the real story or latest update so I can record it properly?"
+                f"\"{q_text_display}\" — what's the real story or latest update so I can record it properly?"
             )
         else:
             prompt_text = (
                 f"Before we dive into today's chapter—your {tier_en} {asker} checked in with your twin and asked: "
-                f"\"{pq['question_text']}\" —— 这件事最新情况怎么样？顺便跟我聊聊细节，我帮你记进备忘录！"
+                f"\"{q_text_display}\" —— 这件事最新情况怎么样？顺便跟我聊聊细节，我帮你记进备忘录！"
             )
         return {
             "prompt_text": prompt_text,
@@ -765,7 +776,7 @@ async def generate_biographer_checkin_prompt(
         }
 
     if effective_lens == "memory_followup":
-        followed = _craft_memory_followup_question(user, memories, recent_blob)
+        followed = await _craft_memory_followup_question(user, memories, recent_blob)
         if followed:
             q_text, meta = followed
             return {

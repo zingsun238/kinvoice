@@ -59,17 +59,17 @@ def test_same_question_different_relationships(client: TestClient) -> None:
     dad, dad_h = _login(client, "dad")
     jin, jin_h = _login(client, "jin")
 
-    # 1. Dad ('family' in CJ's view) asks CJ 'How are you recently?' -> hears about son, Chinese restaurant, finals, Xmas
+    # 1. Dad ('family' in CJ's view, preferred_lang='zh') asks CJ 'How are you recently?' -> translated into Mandarin!
     dad_res = client.post(
         f"/api/users/{dad['id']}/twin-chat/{cj['id']}",
         json={"message_text": "How are you recently?", "synthesize_audio": False},
         headers=dad_h,
     )
     assert dad_res.status_code == 200
-    dad_reply = dad_res.json()["twin_message"]["content_text"].lower()
-    assert "chinese restaurant" in dad_reply
-    assert "son" in dad_reply
-    assert "final exam" in dad_reply
+    dad_reply = dad_res.json()["twin_message"]["content_text"]
+    assert "中餐厅" in dad_reply
+    assert "儿子" in dad_reply
+    assert "期末" in dad_reply
 
     # 2. Jin ('close_friend' in CJ's view — NOT family) asks CJ the exact same question
     # -> does NOT hear family-only son/exam memo; hears about daily work & lunch with retired ex-colleague!
@@ -422,6 +422,63 @@ def test_single_user_auth_isolation_and_directory_search(client: TestClient) -> 
     assert any(u["handle"] == "mei" and u["connection_status"] == "PENDING_OUT" for u in dir_after)
 
 
+def test_language_preference_and_memo_translation(client: TestClient) -> None:
+    from backend import ai_engine
+
+    cj, cj_h = _login(client, "cj")
+    dad, dad_h = _login(client, "dad")
+    son, son_h = _login(client, "son")
+
+    # 1. Switch CJ's preferred_lang to 'zh' (Mandarin) -> Daily Check-In prompt & next questions are in Chinese
+    upd = client.patch(
+        f"/api/users/{cj['id']}/language",
+        json={"preferred_lang": "zh"},
+        headers=cj_h,
+    )
+    assert upd.status_code == 200
+    assert upd.json()["user"]["preferred_lang"] == "zh"
+    assert ai_engine.contains_cjk(upd.json()["checkin_turn"]["content_text"])
+
+    nxt = client.post(
+        f"/api/users/{cj['id']}/checkin/next-question",
+        json={"lens": "sensory_daily"},
+        headers=cj_h,
+    )
+    assert nxt.status_code == 200
+    assert ai_engine.contains_cjk(nxt.json()["turn"]["content_text"])
+
+    # 2. Add a bilingual memo (or English memo) and verify Dad ('zh') receives Chinese while Son ('en') receives English
+    client.post(
+        f"/api/users/{cj['id']}/memories",
+        json={
+            "fact_summary": "I bought a new espresso machine for our family kitchen || 我给家里厨房新买了一台意式浓缩咖啡机",
+            "allowed_tiers": ["family"],
+        },
+        headers=cj_h,
+    )
+
+    dad_ask = client.post(
+        f"/api/users/{dad['id']}/twin-chat/{cj['id']}",
+        json={"message_text": "espresso machine", "synthesize_audio": False},
+        headers=dad_h,
+    )
+    assert dad_ask.status_code == 200
+    assert "咖啡机" in dad_ask.json()["twin_message"]["content_text"]
+
+    client.patch(
+        f"/api/users/{son['id']}/language",
+        json={"preferred_lang": "en"},
+        headers=son_h,
+    )
+    son_ask = client.post(
+        f"/api/users/{son['id']}/twin-chat/{cj['id']}",
+        json={"message_text": "意式浓缩咖啡机", "synthesize_audio": False},
+        headers=son_h,
+    )
+    assert son_ask.status_code == 200
+    assert "espresso machine" in son_ask.json()["twin_message"]["content_text"].lower()
+
+
 def test_firebase_firestore_adapter_end_to_end() -> None:
     """Verify the Firestore backend adapter end-to-end using an in-memory Firestore test double."""
     import copy
@@ -519,13 +576,13 @@ def test_firebase_firestore_adapter_end_to_end() -> None:
             dad, dad_h = _login(c, "dad")
             jin, jin_h = _login(c, "jin")
 
-            # Dad ('family') hears family-only memory via Firestore array_contains; Jin ('close_friend') does not
+            # Dad ('family', preferred_lang='zh') hears family-only memory in Mandarin via Firestore array_contains; Jin ('close_friend') does not
             dad_reply = c.post(
                 f"/api/users/{dad['id']}/twin-chat/{cj['id']}",
                 json={"message_text": "How are you recently?", "synthesize_audio": False},
                 headers=dad_h,
-            ).json()["twin_message"]["content_text"].lower()
-            assert "chinese restaurant" in dad_reply and "son" in dad_reply
+            ).json()["twin_message"]["content_text"]
+            assert "中餐厅" in dad_reply and "儿子" in dad_reply
 
             jin_reply = c.post(
                 f"/api/users/{jin['id']}/twin-chat/{cj['id']}",

@@ -287,6 +287,19 @@ def update_user_location(user_id: str, location_area: str) -> dict[str, Any]:
     return user
 
 
+def update_user_language(user_id: str, preferred_lang: str) -> dict[str, Any]:
+    lang = preferred_lang.strip().lower()
+    if lang not in ("en", "zh", "bilingual"):
+        raise ValueError("preferred_lang must be 'en', 'zh', or 'bilingual'.")
+    ref = _col("kv_users").document(user_id)
+    if not ref.get().exists:
+        raise ValueError("User not found.")
+    ref.update({"preferred_lang": lang})
+    user = get_user(user_id)
+    assert user is not None
+    return user
+
+
 def save_voice_profile(
     user_id: str,
     sample_wav_path: str | None,

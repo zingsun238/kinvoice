@@ -32,6 +32,11 @@
 
       <div id="header-user-controls" class="persona-bar hidden" aria-label="Signed-in account">
         <div id="auth-user-pill" class="auth-user-pill"></div>
+        <select id="user-lang-select" class="select-input" style="width:auto; padding:0.28rem 0.55rem; font-size:0.8rem;" aria-label="Preferred Language">
+          <option value="en">English</option>
+          <option value="zh">中文 (Mandarin)</option>
+          <option value="bilingual">EN + 中文</option>
+        </select>
         <button id="logout-btn" type="button" class="btn btn-secondary btn-sm">Sign Out</button>
       </div>
     </div>
@@ -114,6 +119,7 @@
             <select id="reg-lang">
               <option value="en">English</option>
               <option value="zh">中文 (Mandarin)</option>
+              <option value="bilingual">Bilingual (EN + 中文)</option>
             </select>
           </label>
         </div>
