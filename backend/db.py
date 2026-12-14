@@ -197,6 +197,11 @@ def init_db() -> None:
                 opened_at TEXT,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS system_config (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
             """
         )
         # Safe forward-migrations for existing SQLite files
@@ -1210,5 +1215,99 @@ def list_unopened_peer_nudges(user_id: str, limit: int = 5) -> list[dict[str, An
             (user_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def get_system_config(key: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value_json FROM system_config WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return None
+        return json.loads(row["value_json"])
+
+
+def set_system_config(key: str, value: dict[str, Any]) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO system_config (key, value_json) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+            """,
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+
+
+def active_storage_backend() -> str:
+    from . import firestore_db
+
+    return "firebase_firestore" if firestore_db.is_firestore_configured() else "sqlite"
+
+
+def _wrap_firestore_dispatch() -> None:
+    from . import firestore_db
+
+    _sqlite_impls = {
+        name: globals()[name]
+        for name in (
+            "init_db",
+            "get_system_config",
+            "set_system_config",
+            "list_users",
+            "get_user",
+            "create_user",
+            "update_user_location",
+            "save_voice_profile",
+            "get_connection_between",
+            "request_connection",
+            "approve_connection",
+            "upsert_relationship_edge",
+            "list_social_graph_for_user",
+            "get_group_policies",
+            "update_group_policy",
+            "add_memory",
+            "list_owner_memories",
+            "update_memory_tiers",
+            "delete_memory",
+            "resolve_owner_view_of_querier",
+            "get_permitted_memories_for_querier",
+            "create_pending_question",
+            "list_pending_questions_for_owner",
+            "list_answered_loopbacks_for_thread",
+            "mark_pending_question_answered",
+            "record_checkin_turn",
+            "list_checkin_turns",
+            "record_chat_message",
+            "list_chat_messages",
+            "get_reminder_settings",
+            "upsert_reminder_settings",
+            "mark_reminder_sent_for_date",
+            "list_enabled_reminder_users",
+            "save_push_subscription",
+            "list_push_subscriptions",
+            "delete_push_subscription_by_endpoint",
+            "record_reminder_delivery",
+            "mark_reminder_opened",
+            "list_reminder_deliveries",
+            "list_unopened_peer_nudges",
+        )
+    }
+
+    for fn_name, sqlite_fn in _sqlite_impls.items():
+        fs_fn = getattr(firestore_db, fn_name)
+
+        def _make_dispatcher(s_fn: Any, f_fn: Any) -> Any:
+            def _dispatch(*args: Any, **kwargs: Any) -> Any:
+                if firestore_db.is_firestore_configured():
+                    return f_fn(*args, **kwargs)
+                return s_fn(*args, **kwargs)
+
+            _dispatch.__name__ = s_fn.__name__
+            _dispatch.__doc__ = s_fn.__doc__
+            return _dispatch
+
+        globals()[fn_name] = _make_dispatcher(sqlite_fn, fs_fn)
+
+
+_wrap_firestore_dispatch()
+
 
 

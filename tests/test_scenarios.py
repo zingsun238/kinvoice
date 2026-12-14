@@ -341,5 +341,122 @@ def test_relative_date_resolution_for_checkin_memos(client: TestClient) -> None:
     assert dumpling["occurred_at"][:10] != park["occurred_at"][:10]
 
 
+def test_firebase_firestore_adapter_end_to_end() -> None:
+    """Verify the Firestore backend adapter end-to-end using an in-memory Firestore test double."""
+    import copy
+    from fastapi.testclient import TestClient
+    from backend import db, firestore_db, main, reminders, seed
+
+    class _FakeSnap:
+        def __init__(self, doc_id: str, data: dict | None, ref: "_FakeDocRef"):
+            self.id = doc_id
+            self._data = copy.deepcopy(data) if data is not None else None
+            self.exists = data is not None
+            self.reference = ref
+
+        def to_dict(self) -> dict:
+            return copy.deepcopy(self._data) if self._data is not None else {}
+
+    class _FakeDocRef:
+        def __init__(self, col_store: dict[str, dict], doc_id: str):
+            self._store = col_store
+            self.id = doc_id
+
+        def get(self) -> _FakeSnap:
+            return _FakeSnap(self.id, self._store.get(self.id), self)
+
+        def set(self, data: dict) -> None:
+            self._store[self.id] = copy.deepcopy(data)
+
+        def update(self, fields: dict) -> None:
+            if self.id not in self._store:
+                raise KeyError(self.id)
+            self._store[self.id].update(copy.deepcopy(fields))
+
+        def delete(self) -> None:
+            self._store.pop(self.id, None)
+
+    class _FakeQuery:
+        def __init__(self, col_store: dict[str, dict], filters=None, limit_n: int | None = None):
+            self._store = col_store
+            self._filters = filters or []
+            self._limit_n = limit_n
+
+        def where(self, field: str, op: str, val) -> "_FakeQuery":
+            return _FakeQuery(self._store, [*self._filters, (field, op, val)], self._limit_n)
+
+        def limit(self, n: int) -> "_FakeQuery":
+            return _FakeQuery(self._store, self._filters, n)
+
+        def stream(self):
+            snaps = []
+            for doc_id, data in list(self._store.items()):
+                match = True
+                for field, op, val in self._filters:
+                    fval = data.get(field)
+                    if op == "==":
+                        if fval != val:
+                            match = False
+                            break
+                    elif op == "array_contains":
+                        if not isinstance(fval, list) or val not in fval:
+                            match = False
+                            break
+                if match:
+                    snaps.append(_FakeSnap(doc_id, data, _FakeDocRef(self._store, doc_id)))
+                    if self._limit_n and len(snaps) >= self._limit_n:
+                        break
+            return snaps
+
+    class _FakeCollection(_FakeQuery):
+        def document(self, doc_id: str) -> _FakeDocRef:
+            return _FakeDocRef(self._store, doc_id)
+
+    class _FakeFirestoreClient:
+        def __init__(self):
+            self.cols: dict[str, dict[str, dict]] = {}
+
+        def collection(self, name: str) -> _FakeCollection:
+            return _FakeCollection(self.cols.setdefault(name, {}))
+
+    fake_fs = _FakeFirestoreClient()
+    prev_env = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
+    os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"] = "{}"
+    firestore_db.set_firestore_client_for_tests(fake_fs)
+
+    try:
+        assert db.active_storage_backend() == "firebase_firestore"
+        seed.seed_if_empty(force_reset=True)
+        vapid = reminders.get_or_create_vapid_and_secret()
+        assert vapid["public_key"]
+        assert db.get_system_config("vapid_keys")["public_key"] == vapid["public_key"]
+
+        with TestClient(main.app) as c:
+            status = c.get("/api/status").json()
+            assert status["storage_backend"] == "firebase_firestore"
+            users = {u["handle"]: u for u in status["users"]}
+            cj, dad, jin = users["cj"], users["dad"], users["jin"]
+
+            # Dad ('family') hears family-only memory via Firestore array_contains; Jin ('close_friend') does not
+            dad_reply = c.post(
+                f"/api/users/{dad['id']}/twin-chat/{cj['id']}",
+                json={"message_text": "How are you recently?", "synthesize_audio": False},
+            ).json()["twin_message"]["content_text"].lower()
+            assert "chinese restaurant" in dad_reply and "son" in dad_reply
+
+            jin_reply = c.post(
+                f"/api/users/{jin['id']}/twin-chat/{cj['id']}",
+                json={"message_text": "How are you recently?", "synthesize_audio": False},
+            ).json()["twin_message"]["content_text"].lower()
+            assert "son" not in jin_reply and "retired" in jin_reply
+    finally:
+        firestore_db.set_firestore_client_for_tests(None)
+        if prev_env is None:
+            os.environ.pop("FIREBASE_SERVICE_ACCOUNT_JSON", None)
+        else:
+            os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"] = prev_env
+
+
+
 
 

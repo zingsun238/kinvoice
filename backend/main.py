@@ -138,6 +138,7 @@ def get_status() -> dict[str, Any]:
     return {
         "ok": True,
         "ai_engine": ai_engine.active_ai_mode(),
+        "storage_backend": db.active_storage_backend(),
         "voice_backend": voice_engine.VOICE_BACKEND,
         "voice_catalog": voice_engine.BILINGUAL_VOICE_CATALOG,
         "biographer_lenses": biographer.LENS_CATALOG,

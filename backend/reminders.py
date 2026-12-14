@@ -37,13 +37,18 @@ def _b64url_decode(s: str) -> bytes:
 
 
 def get_or_create_vapid_and_secret() -> dict[str, str]:
-    """Load or generate VAPID P-256 keypair and magic-link HMAC secret inside DATA_DIR."""
+    """Load or generate VAPID P-256 keypair and magic-link HMAC secret, persisted in DB (Firestore/SQLite)."""
+    stored = db.get_system_config("vapid_keys")
+    if stored and stored.get("public_key") and stored.get("private_key") and stored.get("hmac_secret"):
+        return stored
+
     db.ensure_dirs()
     key_file = db.DATA_DIR / "vapid_keys.json"
     if key_file.exists():
         try:
             loaded = json.loads(key_file.read_text(encoding="utf-8"))
             if loaded.get("public_key") and loaded.get("private_key") and loaded.get("hmac_secret"):
+                db.set_system_config("vapid_keys", loaded)
                 return loaded
         except Exception:
             pass
@@ -60,6 +65,7 @@ def get_or_create_vapid_and_secret() -> dict[str, str]:
         "hmac_secret": secrets.token_urlsafe(32),
         "subject": "mailto:reminders@kinvoice.local",
     }
+    db.set_system_config("vapid_keys", bundle)
     key_file.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
     return bundle
 

@@ -9,22 +9,27 @@ from . import ai_engine, db
 def seed_if_empty(force_reset: bool = False) -> None:
     db.init_db()
     if force_reset:
-        with db.get_conn() as conn:
-            for tbl in (
-                "reminder_deliveries",
-                "push_subscriptions",
-                "reminder_settings",
-                "chat_messages",
-                "checkin_turns",
-                "pending_questions",
-                "memories",
-                "group_policies",
-                "relationship_edges",
-                "connections",
-                "voice_profiles",
-                "users",
-            ):
-                conn.execute(f"DELETE FROM {tbl};")
+        if db.active_storage_backend() == "firebase_firestore":
+            from . import firestore_db
+
+            firestore_db.clear_all_collections()
+        else:
+            with db.get_conn() as conn:
+                for tbl in (
+                    "reminder_deliveries",
+                    "push_subscriptions",
+                    "reminder_settings",
+                    "chat_messages",
+                    "checkin_turns",
+                    "pending_questions",
+                    "memories",
+                    "group_policies",
+                    "relationship_edges",
+                    "connections",
+                    "voice_profiles",
+                    "users",
+                ):
+                    conn.execute(f"DELETE FROM {tbl};")
 
     if db.list_users():
         return
