@@ -30,17 +30,13 @@
         <span class="brand-subtitle">Voice Memory &amp; Relationship-Aware Virtual Twin</span>
       </div>
 
-      <div class="persona-bar" aria-label="Active user switcher">
-        <span class="persona-bar-label">Logged in as:</span>
-        <div id="persona-switcher-list" class="persona-bar"></div>
-        <button id="new-user-open-btn" type="button" class="btn btn-secondary btn-sm">+ New User</button>
-        <button id="reset-demo-btn" type="button" class="btn btn-secondary btn-sm" title="Reset 4-user demo data">
-          Reset Demo
-        </button>
+      <div id="header-user-controls" class="persona-bar hidden" aria-label="Signed-in account">
+        <div id="auth-user-pill" class="auth-user-pill"></div>
+        <button id="logout-btn" type="button" class="btn btn-secondary btn-sm">Sign Out</button>
       </div>
     </div>
 
-    <nav class="nav-strip" aria-label="Primary workspace navigation">
+    <nav id="main-nav-strip" class="nav-strip hidden" aria-label="Primary workspace navigation">
       <div class="nav-tabs" role="tablist">
         <button id="tab-twin-chat" type="button" class="nav-tab active" data-view="view-twin-chat">
           Talk to Twins · 找人聊天
@@ -69,7 +65,84 @@
     </nav>
   </header>
 
-  <main class="app-main">
+  <section id="auth-gate-screen" class="auth-gate-wrap hidden" aria-label="Sign in to KinVoice">
+    <div class="auth-gate-card card">
+      <div class="auth-gate-head">
+        <h2>Welcome to KinVoice · 亲语</h2>
+        <p class="auth-gate-sub">Sign in to access your private voice memory, daily check-in, and virtual twins.</p>
+      </div>
+
+      <div class="auth-mode-tabs" role="tablist">
+        <button id="auth-tab-login" type="button" class="auth-mode-tab active" role="tab" aria-selected="true">Sign In</button>
+        <button id="auth-tab-register" type="button" class="auth-mode-tab" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label class="field-label">
+          <span>Handle</span>
+          <input id="login-handle" type="text" placeholder="e.g. cj, dad, son, jin" autocomplete="username" required />
+        </label>
+        <label class="field-label">
+          <span>PIN / Password</span>
+          <input id="login-password" type="password" placeholder="Enter your PIN or password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="auth-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+        <p class="auth-demo-hint">Demo accounts: <code>cj</code>, <code>dad</code>, <code>son</code>, <code>jin</code> · PIN: <code>1234</code></p>
+      </form>
+
+      <form id="register-form" class="auth-form hidden">
+        <label class="field-label">
+          <span>Display Name</span>
+          <input id="reg-display-name" type="text" placeholder="e.g. Aunt Mei" required />
+        </label>
+        <label class="field-label">
+          <span>Handle (letters/numbers)</span>
+          <input id="reg-handle" type="text" placeholder="e.g. mei" autocomplete="username" required />
+        </label>
+        <label class="field-label">
+          <span>PIN / Password (min 4 chars)</span>
+          <input id="reg-password" type="password" minlength="4" placeholder="Choose a PIN or password" autocomplete="new-password" required />
+        </label>
+        <div class="auth-form-row">
+          <label class="field-label">
+            <span>City / Area</span>
+            <input id="reg-location" type="text" value="San Francisco Bay Area, CA" />
+          </label>
+          <label class="field-label">
+            <span>Language</span>
+            <select id="reg-lang">
+              <option value="en">English</option>
+              <option value="zh">中文 (Mandarin)</option>
+            </select>
+          </label>
+        </div>
+        <div class="auth-form-row">
+          <label class="field-label">
+            <span>Timezone</span>
+            <select id="reg-timezone">
+              <option value="America/Los_Angeles">US Pacific (PST/PDT)</option>
+              <option value="America/New_York">US Eastern (EST/EDT)</option>
+              <option value="Asia/Shanghai">Beijing / Shanghai (CST)</option>
+              <option value="Europe/London">London (GMT/BST)</option>
+            </select>
+          </label>
+          <label class="field-label">
+            <span>Voice Style</span>
+            <select id="reg-gender">
+              <option value="auto">Auto</option>
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+            </select>
+          </label>
+        </div>
+        <div id="register-error" class="auth-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Create Account &amp; Sign In</button>
+      </form>
+    </div>
+  </section>
+
+  <main id="main-workspace" class="app-main hidden">
     <!-- VIEW 1: VIRTUAL TWIN CHAT -->
     <section id="view-twin-chat" class="view-panel active" aria-labelledby="tab-twin-chat">
       <div class="split-workspace">
@@ -373,7 +446,15 @@
           <h3 style="font-size: 0.88rem; margin: 0 0 0.5rem;">Connected People (How You Classify Them)</h3>
           <div id="relationships-manage-list"></div>
 
-          <h3 style="font-size: 0.88rem; margin: 1.1rem 0 0.5rem;">Discover &amp; Connect Other Users</h3>
+          <h3 style="font-size: 0.88rem; margin: 1.1rem 0 0.5rem;">Find &amp; Connect Other People · 发现并添加联系人</h3>
+          <div style="margin-bottom: 0.65rem;">
+            <input
+              id="directory-search-input"
+              type="search"
+              class="text-input"
+              placeholder="Search by name, @handle, or city (e.g. jin, dad, Austin)..."
+            />
+          </div>
           <div id="discover-users-list"></div>
         </div>
       </div>

@@ -56,6 +56,7 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 handle TEXT UNIQUE NOT NULL,
                 display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL DEFAULT '',
                 role_subtitle TEXT NOT NULL DEFAULT '',
                 location_area TEXT NOT NULL DEFAULT 'San Francisco, California, USA',
                 avatar_color TEXT NOT NULL DEFAULT '#B85D3B',
@@ -210,6 +211,8 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE users ADD COLUMN location_area TEXT NOT NULL DEFAULT 'San Francisco, California, USA'"
             )
+        if "password_hash" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
         turn_cols = {r["name"] for r in conn.execute("PRAGMA table_info(checkin_turns)").fetchall()}
         if "meta_json" not in turn_cols:
             conn.execute("ALTER TABLE checkin_turns ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
@@ -243,6 +246,7 @@ def list_users() -> list[dict[str, Any]]:
         result = []
         for r in rows:
             d = dict(r)
+            d.pop("password_hash", None)
             d["speaking_style"] = json.loads(d.pop("speaking_style_json", "{}") or "{}")
             d["has_sample_wav"] = bool(d.get("sample_wav_path") and Path(d["sample_wav_path"]).exists())
             d.pop("sample_wav_path", None)
@@ -273,9 +277,43 @@ def get_user(user_id: str) -> dict[str, Any] | None:
         if not row:
             return None
         d = dict(row)
+        d.pop("password_hash", None)
         d["speaking_style"] = json.loads(d.pop("speaking_style_json", "{}") or "{}")
         d["has_sample_wav"] = bool(d.get("sample_wav_path") and Path(d["sample_wav_path"]).exists())
         return d
+
+
+def get_user_by_handle(handle: str) -> dict[str, Any] | None:
+    clean = handle.strip().lower()
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, password_hash FROM users WHERE lower(handle) = ?", (clean,)).fetchone()
+        if not row:
+            return None
+        user = get_user(row["id"])
+        if not user:
+            return None
+        return {"user": user, "password_hash": row["password_hash"] or ""}
+
+
+def search_directory(query: str, exclude_user_id: str) -> list[dict[str, Any]]:
+    q = query.strip().lower()
+    out = []
+    for u in list_users():
+        if u["id"] == exclude_user_id:
+            continue
+        if q and q not in u["handle"].lower() and q not in u["display_name"].lower() and q not in (u.get("location_area") or "").lower():
+            continue
+        out.append(
+            {
+                "id": u["id"],
+                "handle": u["handle"],
+                "display_name": u["display_name"],
+                "role_subtitle": u.get("role_subtitle", ""),
+                "location_area": u.get("location_area", ""),
+                "avatar_color": u.get("avatar_color", "#B85D3B"),
+            }
+        )
+    return out
 
 
 def create_user(
@@ -289,11 +327,12 @@ def create_user(
     gender_hint: str = "female",
     matched_voice: str = "zh-CN-XiaoxiaoMultilingualNeural",
     speaking_style: dict[str, Any] | None = None,
+    password_hash: str = "",
 ) -> dict[str, Any]:
     now = utc_now_iso()
-    user_id = f"u_{handle.lower()}" if not handle.startswith("u_") else handle
+    clean_handle = handle.strip().lower()
     with get_conn() as conn:
-        existing = conn.execute("SELECT id FROM users WHERE handle = ?", (handle,)).fetchone()
+        existing = conn.execute("SELECT id FROM users WHERE lower(handle) = ?", (clean_handle,)).fetchone()
         if existing:
             user_id = existing["id"]
         else:
@@ -301,14 +340,15 @@ def create_user(
             conn.execute(
                 """
                 INSERT INTO users (
-                    id, handle, display_name, role_subtitle, location_area, avatar_color,
+                    id, handle, display_name, password_hash, role_subtitle, location_area, avatar_color,
                     timezone, preferred_lang, speaking_style_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
-                    handle,
+                    clean_handle,
                     display_name,
+                    password_hash,
                     role_subtitle,
                     location_area,
                     avatar_color,
@@ -510,16 +550,12 @@ def list_social_graph_for_user(user_id: str) -> dict[str, Any]:
         if not peer_user:
             continue
         my_edge = edge_map.get((user_id, peer_id))
-        peer_edge = edge_map.get((peer_id, user_id))
         item = {
             "connection_id": c["id"],
             "status": c["status"],
             "peer": peer_user,
             "my_tier_for_peer": my_edge["relationship_tier"] if my_edge else c["requester_initial_tier"],
             "my_note_for_peer": my_edge["custom_note"] if my_edge else "",
-            # Included in feasibility demo UI with a clear badge so tester can see how peer's twin views them
-            "peer_tier_for_me": peer_edge["relationship_tier"] if peer_edge else None,
-            "peer_note_for_me": peer_edge["custom_note"] if peer_edge else "",
         }
         if c["status"] == "APPROVED":
             approved_peers.append(item)
@@ -1253,6 +1289,8 @@ def _wrap_firestore_dispatch() -> None:
             "set_system_config",
             "list_users",
             "get_user",
+            "get_user_by_handle",
+            "search_directory",
             "create_user",
             "update_user_location",
             "save_voice_profile",

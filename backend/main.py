@@ -8,13 +8,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai_engine, biographer, db, reminders, seed, voice_engine
+from . import ai_engine, auth, biographer, db, reminders, seed, voice_engine
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -52,6 +52,22 @@ app.add_middleware(
 
 
 # ---------- Request Schemas ----------
+
+
+class LoginPayload(BaseModel):
+    handle: str = Field(..., min_length=1, max_length=32)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RegisterPayload(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=60)
+    handle: str = Field(..., min_length=1, max_length=32)
+    password: str = Field(..., min_length=4, max_length=128)
+    role_subtitle: str = "Local Timezone"
+    timezone_str: str = "America/Los_Angeles"
+    location_area: str = "San Francisco Bay Area, CA"
+    preferred_lang: str = "en"
+    gender_hint: str = "auto"
 
 
 class CreateUserPayload(BaseModel):
@@ -130,11 +146,58 @@ class TwinChatPayload(BaseModel):
     synthesize_audio: bool = True
 
 
-# ---------- System & User Endpoints ----------
+# ---------- Auth & Session Helpers ----------
+
+SESSION_COOKIE_NAME = "kinvoice_session"
+
+
+def _extract_session_user(request: Request, token_param: str | None = None) -> dict[str, Any] | None:
+    token = ""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if not token and token_param:
+        token = token_param.strip()
+    if not token:
+        return None
+    user_id = auth.verify_session_token(token)
+    if not user_id:
+        return None
+    return db.get_user(user_id)
+
+
+def _require_auth(request: Request, token_param: str | None = None) -> dict[str, Any]:
+    user = _extract_session_user(request, token_param=token_param)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return user
+
+
+def _require_self(request: Request, target_user_id: str, token_param: str | None = None) -> dict[str, Any]:
+    user = _require_auth(request, token_param=token_param)
+    if user["id"] != target_user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: you can only access your own account.")
+    return user
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=30 * 86400,
+        path="/",
+    )
+
+
+# ---------- System, Auth & Directory Endpoints ----------
 
 
 @app.get("/api/status")
-def get_status() -> dict[str, Any]:
+def get_status(request: Request) -> dict[str, Any]:
     return {
         "ok": True,
         "ai_engine": ai_engine.active_ai_mode(),
@@ -142,31 +205,34 @@ def get_status() -> dict[str, Any]:
         "voice_backend": voice_engine.VOICE_BACKEND,
         "voice_catalog": voice_engine.BILINGUAL_VOICE_CATALOG,
         "biographer_lenses": biographer.LENS_CATALOG,
-        "users": db.list_users(),
+        "current_user": _extract_session_user(request),
     }
 
 
-@app.post("/api/demo/reset")
-def reset_demo_state() -> dict[str, Any]:
-    seed.seed_if_empty(force_reset=True)
-    return {"ok": True, "users": db.list_users()}
+@app.post("/api/auth/login")
+def api_login(payload: LoginPayload, response: Response) -> dict[str, Any]:
+    clean_handle = "".join(ch for ch in payload.handle.strip().lower() if ch.isalnum() or ch == "_")
+    record = db.get_user_by_handle(clean_handle)
+    if not record or not auth.verify_password(payload.password, record.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid handle or password.")
+    user = record["user"]
+    token = auth.create_session_token(user["id"])
+    _set_session_cookie(response, token)
+    return {"token": token, "user": user}
 
 
-@app.get("/api/users")
-def api_list_users() -> dict[str, Any]:
-    return {"users": db.list_users()}
-
-
-@app.post("/api/users")
-def api_create_user(payload: CreateUserPayload) -> dict[str, Any]:
-    clean_handle = "".join(ch for ch in payload.handle.lower() if ch.isalnum() or ch == "_")
+@app.post("/api/auth/register")
+def api_register(payload: RegisterPayload, response: Response) -> dict[str, Any]:
+    clean_handle = "".join(ch for ch in payload.handle.strip().lower() if ch.isalnum() or ch == "_")
     if not clean_handle:
         raise HTTPException(status_code=400, detail="Handle must contain letters or numbers.")
+    if db.get_user_by_handle(clean_handle):
+        raise HTTPException(status_code=400, detail="That handle is already taken.")
     matched = voice_engine.match_bilingual_voice(
         195.0 if payload.gender_hint == "female" else 125.0,
         payload.gender_hint,
     )
-    loc_area = payload.location_area.strip() or payload.role_subtitle.split("·")[0].strip() or "San Francisco, CA, USA"
+    loc_area = payload.location_area.strip() or "San Francisco Bay Area, CA"
     user = db.create_user(
         display_name=payload.display_name.strip(),
         handle=clean_handle,
@@ -174,15 +240,83 @@ def api_create_user(payload: CreateUserPayload) -> dict[str, Any]:
         preferred_lang=payload.preferred_lang,
         role_subtitle=payload.role_subtitle,
         location_area=loc_area,
-        avatar_color=payload.avatar_color,
         gender_hint=payload.gender_hint,
         matched_voice=matched["matched_neural_voice"],
+        password_hash=auth.hash_password(payload.password),
     )
+    token = auth.create_session_token(user["id"])
+    _set_session_cookie(response, token)
+    return {"token": token, "user": user}
+
+
+@app.post("/api/auth/logout")
+def api_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def api_auth_me(request: Request) -> dict[str, Any]:
+    user = _require_auth(request)
     return {"user": user}
 
 
+@app.get("/api/directory")
+def api_search_directory(request: Request, q: str = "") -> dict[str, Any]:
+    current_user = _require_auth(request)
+    matches = db.search_directory(q, exclude_user_id=current_user["id"])
+    graph = db.list_social_graph_for_user(current_user["id"])
+    edge_by_peer = {e["peer"]["id"]: e for e in graph.get("approved", [])}
+    out_by_peer = {c["peer"]["id"]: c for c in graph.get("outgoing_pending", [])}
+    in_by_peer = {c["peer"]["id"]: c for c in graph.get("incoming_pending", [])}
+
+    results = []
+    for m in matches:
+        pid = m["id"]
+        if pid in edge_by_peer:
+            status = "APPROVED"
+            my_tier = edge_by_peer[pid].get("my_tier_for_peer")
+            conn_id = None
+        elif pid in out_by_peer:
+            status = "PENDING_OUT"
+            my_tier = out_by_peer[pid].get("my_tier_for_peer")
+            conn_id = out_by_peer[pid].get("connection_id")
+        elif pid in in_by_peer:
+            status = "PENDING_IN"
+            my_tier = None
+            conn_id = in_by_peer[pid].get("connection_id")
+        else:
+            status = "NONE"
+            my_tier = None
+            conn_id = None
+        results.append({
+            **m,
+            "connection_status": status,
+            "my_tier_for_peer": my_tier,
+            "connection_id": conn_id,
+        })
+    return {"users": results}
+
+
+@app.post("/api/demo/reset")
+def reset_demo_state() -> dict[str, Any]:
+    seed.seed_if_empty(force_reset=True)
+    return {"ok": True}
+
+
+@app.get("/api/users")
+def api_list_users(request: Request) -> dict[str, Any]:
+    current_user = _require_auth(request)
+    return {"users": [current_user]}
+
+
 @app.patch("/api/users/{user_id}/location")
-async def api_update_user_location(user_id: str, payload: UpdateLocationPayload) -> dict[str, Any]:
+async def api_update_user_location(
+    user_id: str,
+    payload: UpdateLocationPayload,
+    request: Request,
+) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         updated = db.update_user_location(user_id, payload.location_area)
     except ValueError as exc:
@@ -197,14 +331,13 @@ async def api_update_user_location(user_id: str, payload: UpdateLocationPayload)
 @app.post("/api/users/{user_id}/voice/enroll-audio")
 async def api_enroll_voice_audio(
     user_id: str,
+    request: Request,
     audio: UploadFile = File(...),
     enrollment_phrase: str = Form("Hi! 很高兴在这里注册我的声音。"),
     gender_hint: str = Form("auto"),
     preferred_voice_id: str = Form(""),
 ) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+    user = _require_self(request, user_id)
     raw_bytes = await audio.read()
     if len(raw_bytes) < 200:
         raise HTTPException(status_code=400, detail="Recorded audio clip is empty or too short.")
@@ -244,10 +377,12 @@ async def api_enroll_voice_audio(
 
 
 @app.post("/api/users/{user_id}/voice/calibrate")
-async def api_calibrate_voice_profile(user_id: str, payload: VoiceCalibratePayload) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+async def api_calibrate_voice_profile(
+    user_id: str,
+    payload: VoiceCalibratePayload,
+    request: Request,
+) -> dict[str, Any]:
+    _require_self(request, user_id)
     matched = voice_engine.match_bilingual_voice(
         payload.pitch_hz,
         payload.gender_hint,
@@ -276,10 +411,12 @@ async def api_calibrate_voice_profile(user_id: str, payload: VoiceCalibratePaylo
 
 
 @app.post("/api/users/{user_id}/voice/preview")
-async def api_preview_user_voice(user_id: str, payload: VoicePreviewPayload) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+async def api_preview_user_voice(
+    user_id: str,
+    payload: VoicePreviewPayload,
+    request: Request,
+) -> dict[str, Any]:
+    user = _require_self(request, user_id)
     audio_url = await voice_engine.synthesize_twin_speech(payload.text, user)
     return {"audio_url": audio_url, "text": payload.text}
 
@@ -327,10 +464,8 @@ def serve_enrolled_sample(user_id: str) -> FileResponse:
 
 
 @app.get("/api/users/{user_id}/checkin")
-async def api_get_checkin_state(user_id: str) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+async def api_get_checkin_state(user_id: str, request: Request) -> dict[str, Any]:
+    user = _require_self(request, user_id)
     turns = db.list_checkin_turns(user_id)
     pending = db.list_pending_questions_for_owner(user_id, status="PENDING")
     area_news = await biographer.fetch_area_news_topics(user)
@@ -369,11 +504,10 @@ async def api_get_checkin_state(user_id: str) -> dict[str, Any]:
 @app.post("/api/users/{user_id}/checkin/next-question")
 async def api_next_checkin_question(
     user_id: str,
+    request: Request,
     payload: NextCheckinQuestionPayload | None = None,
 ) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+    user = _require_self(request, user_id)
     req = payload or NextCheckinQuestionPayload()
     if req.refresh_news:
         await biographer.fetch_area_news_topics(user, force_refresh=True)
@@ -402,10 +536,12 @@ async def api_next_checkin_question(
 
 
 @app.post("/api/users/{user_id}/checkin/answer")
-async def api_submit_checkin_answer(user_id: str, payload: CheckinAnswerPayload) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+async def api_submit_checkin_answer(
+    user_id: str,
+    payload: CheckinAnswerPayload,
+    request: Request,
+) -> dict[str, Any]:
+    user = _require_self(request, user_id)
 
     linked_pq: dict[str, Any] | None = None
     if payload.linked_pending_question_id:
@@ -458,9 +594,8 @@ async def api_submit_checkin_answer(user_id: str, payload: CheckinAnswerPayload)
 
 
 @app.get("/api/users/{user_id}/memories")
-def api_get_memories_and_policies(user_id: str) -> dict[str, Any]:
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+def api_get_memories_and_policies(user_id: str, request: Request) -> dict[str, Any]:
+    _require_self(request, user_id)
     return {
         "memories": db.list_owner_memories(user_id),
         "policies": db.get_group_policies(user_id),
@@ -469,10 +604,12 @@ def api_get_memories_and_policies(user_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/users/{user_id}/memories")
-async def api_add_manual_memory(user_id: str, payload: ManualMemoryPayload) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+async def api_add_manual_memory(
+    user_id: str,
+    payload: ManualMemoryPayload,
+    request: Request,
+) -> dict[str, Any]:
+    user = _require_self(request, user_id)
     if payload.allowed_tiers:
         topic, _, valid_until = ai_engine.classify_clause_baseline(payload.fact_summary)
         occ_at, _ = ai_engine.resolve_event_occurred_at(payload.fact_summary, user)
@@ -497,7 +634,9 @@ def api_update_memory_tiers(
     user_id: str,
     memory_id: str,
     payload: UpdateMemoryTiersPayload,
+    request: Request,
 ) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         updated = db.update_memory_tiers(user_id, memory_id, payload.allowed_tiers)
     except ValueError as exc:
@@ -506,7 +645,8 @@ def api_update_memory_tiers(
 
 
 @app.delete("/api/users/{user_id}/memories/{memory_id}")
-def api_delete_memory(user_id: str, memory_id: str) -> dict[str, Any]:
+def api_delete_memory(user_id: str, memory_id: str, request: Request) -> dict[str, Any]:
+    _require_self(request, user_id)
     db.delete_memory(user_id, memory_id)
     return {"ok": True}
 
@@ -516,7 +656,9 @@ def api_update_group_policy(
     user_id: str,
     tier: str,
     payload: GroupPolicyPayload,
+    request: Request,
 ) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         policy = db.update_group_policy(
             owner_user_id=user_id,
@@ -540,14 +682,18 @@ def api_update_group_policy(
 
 
 @app.get("/api/users/{user_id}/graph")
-def api_get_social_graph(user_id: str) -> dict[str, Any]:
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+def api_get_social_graph(user_id: str, request: Request) -> dict[str, Any]:
+    _require_self(request, user_id)
     return db.list_social_graph_for_user(user_id)
 
 
 @app.post("/api/users/{user_id}/connections/request")
-def api_request_connection(user_id: str, payload: ConnectionRequestPayload) -> dict[str, Any]:
+def api_request_connection(
+    user_id: str,
+    payload: ConnectionRequestPayload,
+    request: Request,
+) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         conn = db.request_connection(
             requester_id=user_id,
@@ -565,7 +711,9 @@ def api_approve_connection(
     user_id: str,
     connection_id: str,
     payload: ConnectionApprovePayload,
+    request: Request,
 ) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         conn = db.approve_connection(
             connection_id=connection_id,
@@ -583,7 +731,9 @@ def api_update_relationship_edge(
     user_id: str,
     peer_id: str,
     payload: UpdateEdgePayload,
+    request: Request,
 ) -> dict[str, Any]:
+    _require_self(request, user_id)
     try:
         edge = db.upsert_relationship_edge(
             owner_user_id=user_id,
@@ -600,10 +750,14 @@ def api_update_relationship_edge(
 
 
 @app.get("/api/users/{querier_id}/twin-chat/{target_owner_id}")
-def api_get_twin_chat_thread(querier_id: str, target_owner_id: str) -> dict[str, Any]:
-    querier = db.get_user(querier_id)
+def api_get_twin_chat_thread(
+    querier_id: str,
+    target_owner_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    querier = _require_self(request, querier_id)
     owner = db.get_user(target_owner_id)
-    if not querier or not owner:
+    if not owner:
         raise HTTPException(status_code=404, detail="User not found.")
     try:
         access_ctx, permitted_memories = db.get_permitted_memories_for_querier(target_owner_id, querier_id)
@@ -626,10 +780,11 @@ async def api_send_twin_chat_message(
     querier_id: str,
     target_owner_id: str,
     payload: TwinChatPayload,
+    request: Request,
 ) -> dict[str, Any]:
-    querier = db.get_user(querier_id)
+    querier = _require_self(request, querier_id)
     owner = db.get_user(target_owner_id)
-    if not querier or not owner:
+    if not owner:
         raise HTTPException(status_code=404, detail="User not found.")
 
     try:
@@ -720,10 +875,8 @@ def api_get_vapid_public_key() -> dict[str, str]:
 
 
 @app.get("/api/users/{user_id}/reminders")
-def api_get_user_reminders(user_id: str) -> dict[str, Any]:
-    user = db.get_user(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+def api_get_user_reminders(user_id: str, request: Request) -> dict[str, Any]:
+    user = _require_self(request, user_id)
     keys = reminders.get_or_create_vapid_and_secret()
     return {
         "settings": db.get_reminder_settings(user_id),
@@ -735,11 +888,14 @@ def api_get_user_reminders(user_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/users/{user_id}/reminders/stream")
-async def api_stream_user_reminders(user_id: str, request: Request) -> StreamingResponse:
+async def api_stream_user_reminders(
+    user_id: str,
+    request: Request,
+    token: str | None = None,
+) -> StreamingResponse:
     """Real-time Server-Sent Events stream delivering instant peer-question & daily notifications
     to the user's open browser/device the moment they arrive."""
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+    _require_self(request, user_id, token_param=token)
 
     queue = reminders.subscribe_user_notifications(user_id)
 
@@ -771,15 +927,19 @@ async def api_stream_user_reminders(user_id: str, request: Request) -> Streaming
 
 
 @app.post("/api/reminders/{reminder_id}/ack")
-def api_acknowledge_reminder(reminder_id: str) -> dict[str, Any]:
+def api_acknowledge_reminder(reminder_id: str, request: Request) -> dict[str, Any]:
+    _require_auth(request)
     updated = db.mark_reminder_opened(reminder_id)
     return {"ok": True, "delivery": updated}
 
 
 @app.put("/api/users/{user_id}/reminders")
-def api_update_user_reminders(user_id: str, payload: ReminderSettingsPayload) -> dict[str, Any]:
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+def api_update_user_reminders(
+    user_id: str,
+    payload: ReminderSettingsPayload,
+    request: Request,
+) -> dict[str, Any]:
+    _require_self(request, user_id)
     settings = db.upsert_reminder_settings(
         user_id=user_id,
         enabled=payload.enabled,
@@ -801,8 +961,7 @@ def api_subscribe_web_push(
     payload: PushSubscribePayload,
     request: Request,
 ) -> dict[str, Any]:
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+    _require_self(request, user_id)
     ua = request.headers.get("user-agent", "")
     sub = db.save_push_subscription(
         user_id=user_id,
@@ -820,10 +979,10 @@ def api_subscribe_web_push(
 @app.post("/api/users/{user_id}/reminders/test-send")
 async def api_send_test_reminder(
     user_id: str,
+    request: Request,
     payload: TestReminderPayload | None = None,
 ) -> dict[str, Any]:
-    if not db.get_user(user_id):
-        raise HTTPException(status_code=404, detail="User not found.")
+    _require_self(request, user_id)
     req = payload or TestReminderPayload()
     out = await reminders.dispatch_checkin_reminder(
         user_id=user_id,
@@ -838,7 +997,7 @@ async def api_send_test_reminder(
 
 
 @app.get("/api/reminders/resolve-magic")
-def api_resolve_magic_deep_link(token: str) -> dict[str, Any]:
+def api_resolve_magic_deep_link(token: str, response: Response) -> dict[str, Any]:
     try:
         claims = reminders.verify_magic_token(token)
     except ValueError as exc:
@@ -848,8 +1007,11 @@ def api_resolve_magic_deep_link(token: str) -> dict[str, Any]:
     if not user:
         raise HTTPException(status_code=404, detail="Target user no longer exists.")
     delivery = db.mark_reminder_opened(claims["rid"])
+    session_token = auth.create_session_token(user["id"])
+    _set_session_cookie(response, session_token)
     return {
         "ok": True,
+        "token": session_token,
         "user": user,
         "checkin_turn_id": claims.get("tid") or None,
         "delivery": delivery,

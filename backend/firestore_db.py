@@ -115,6 +115,7 @@ def set_system_config(key: str, value: dict[str, Any]) -> None:
 def _merge_user_and_voice(u: dict[str, Any], vp: dict[str, Any] | None) -> dict[str, Any]:
     vp = vp or {}
     out = dict(u)
+    out.pop("password_hash", None)
     out.setdefault("location_area", "San Francisco, California, USA")
     out["speaking_style"] = u.get("speaking_style") or {}
     out["is_enrolled"] = int(vp.get("is_enrolled", 0))
@@ -152,6 +153,39 @@ def get_user(user_id: str) -> dict[str, Any] | None:
     return _merge_user_and_voice(u_snap.to_dict(), vp_snap.to_dict() if vp_snap.exists else None)
 
 
+def get_user_by_handle(handle: str) -> dict[str, Any] | None:
+    clean = handle.strip().lower()
+    matches = list(_col("kv_users").where("handle", "==", clean).limit(1).stream())
+    if not matches:
+        return None
+    raw = matches[0].to_dict()
+    user = get_user(raw["id"])
+    if not user:
+        return None
+    return {"user": user, "password_hash": raw.get("password_hash", "")}
+
+
+def search_directory(query: str, exclude_user_id: str) -> list[dict[str, Any]]:
+    q = query.strip().lower()
+    out = []
+    for u in list_users():
+        if u["id"] == exclude_user_id:
+            continue
+        if q and q not in u["handle"].lower() and q not in u["display_name"].lower() and q not in (u.get("location_area") or "").lower():
+            continue
+        out.append(
+            {
+                "id": u["id"],
+                "handle": u["handle"],
+                "display_name": u["display_name"],
+                "role_subtitle": u.get("role_subtitle", ""),
+                "location_area": u.get("location_area", ""),
+                "avatar_color": u.get("avatar_color", "#B85D3B"),
+            }
+        )
+    return out
+
+
 def create_user(
     display_name: str,
     handle: str,
@@ -163,9 +197,11 @@ def create_user(
     gender_hint: str = "female",
     matched_voice: str = "zh-CN-XiaoxiaoMultilingualNeural",
     speaking_style: dict[str, Any] | None = None,
+    password_hash: str = "",
 ) -> dict[str, Any]:
     now = utc_now_iso()
-    existing = list(_col("kv_users").where("handle", "==", handle).limit(1).stream())
+    clean_handle = handle.strip().lower()
+    existing = list(_col("kv_users").where("handle", "==", clean_handle).limit(1).stream())
     if existing:
         user_id = existing[0].id
     else:
@@ -173,8 +209,9 @@ def create_user(
         _col("kv_users").document(user_id).set(
             {
                 "id": user_id,
-                "handle": handle,
+                "handle": clean_handle,
                 "display_name": display_name,
+                "password_hash": password_hash,
                 "role_subtitle": role_subtitle,
                 "location_area": location_area,
                 "avatar_color": avatar_color,
@@ -433,15 +470,12 @@ def list_social_graph_for_user(user_id: str) -> dict[str, Any]:
         if not peer_user:
             continue
         my_edge = edge_map.get((user_id, peer_id))
-        peer_edge = edge_map.get((peer_id, user_id))
         item = {
             "connection_id": c["id"],
             "status": c["status"],
             "peer": peer_user,
             "my_tier_for_peer": my_edge["relationship_tier"] if my_edge else c["requester_initial_tier"],
             "my_note_for_peer": my_edge["custom_note"] if my_edge else "",
-            "peer_tier_for_me": peer_edge["relationship_tier"] if peer_edge else None,
-            "peer_note_for_me": peer_edge["custom_note"] if peer_edge else "",
         }
         if c["status"] == "APPROVED":
             approved_peers.append(item)

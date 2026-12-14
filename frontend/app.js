@@ -8,8 +8,18 @@
     private: "Only Me · 私密",
   };
 
+  const TOKEN_STORAGE_KEY = "kinvoice_session_token";
+
+  function readStoredToken() {
+    try {
+      return window.localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
   const state = {
-    users: [],
+    sessionToken: readStoredToken(),
     currentUser: null,
     voiceCatalog: [],
     biographerLenses: [
@@ -22,11 +32,44 @@
     selectedLens: "auto",
     areaNewsTopics: [],
     graph: { approved: [], incoming_pending: [], outgoing_pending: [], discoverable: [] },
+    directoryResults: [],
+    directoryQuery: "",
     selectedPeerId: null,
     activePendingQuestionId: null,
     activeRecorder: null,
     activeRecordingTarget: null,
   };
+
+  function setSessionToken(token) {
+    state.sessionToken = token || "";
+    try {
+      if (state.sessionToken) {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, state.sessionToken);
+      } else {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function showAuthGate() {
+    if (state.reminderEventSource) {
+      try {
+        state.reminderEventSource.close();
+      } catch (_) {}
+      state.reminderEventSource = null;
+    }
+    document.getElementById("header-user-controls").classList.add("hidden");
+    document.getElementById("main-nav-strip").classList.add("hidden");
+    document.getElementById("main-workspace").classList.add("hidden");
+    document.getElementById("auth-gate-screen").classList.remove("hidden");
+  }
+
+  function showWorkspace() {
+    document.getElementById("auth-gate-screen").classList.add("hidden");
+    document.getElementById("header-user-controls").classList.remove("hidden");
+    document.getElementById("main-nav-strip").classList.remove("hidden");
+    document.getElementById("main-workspace").classList.remove("hidden");
+  }
 
   const audioEl = document.getElementById("shared-audio-player");
 
@@ -39,7 +82,16 @@
   }
 
   async function apiFetch(url, options = {}) {
-    const res = await fetch(url, options);
+    const headers = new Headers(options.headers || {});
+    if (state.sessionToken && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${state.sessionToken}`);
+    }
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401 && !url.startsWith("/api/auth/")) {
+      setSessionToken("");
+      state.currentUser = null;
+      showAuthGate();
+    }
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
       try {
@@ -138,8 +190,11 @@
     if (magicToken) {
       try {
         const resolved = await apiFetch(`/api/reminders/resolve-magic?token=${encodeURIComponent(magicToken)}`);
+        if (resolved.token) {
+          setSessionToken(resolved.token);
+        }
         state.highlightedTurnId = resolved.checkin_turn_id || null;
-        await switchActiveUser(resolved.user.id);
+        await enterAuthenticatedSession(resolved.user);
         activateTab("tab-checkin");
         if (window.history && window.history.replaceState) {
           window.history.replaceState({}, document.title, "/");
@@ -169,20 +224,18 @@
     if (status.biographer_lenses && status.biographer_lenses.length) {
       state.biographerLenses = status.biographer_lenses;
     }
-    state.users = status.users || [];
 
     populateVoiceSelect();
     renderBiographerLensBar();
 
     // 1. Check if opened from a One-Tap Reminder Notification (?magic=...)
     const handledMagic = await resolveDeepLinkQuery(window.location.search);
-    if (!handledMagic && state.users.length > 0) {
-      let savedUid = null;
-      try {
-        savedUid = window.localStorage.getItem("kinvoice_last_user_id");
-      } catch (_) {}
-      const initialUser = state.users.find((u) => u.id === savedUid) || state.users[0];
-      await switchActiveUser(initialUser.id);
+    if (!handledMagic) {
+      if (status.current_user) {
+        await enterAuthenticatedSession(status.current_user);
+      } else {
+        showAuthGate();
+      }
     }
   }
 
@@ -193,28 +246,15 @@
       .join("");
   }
 
-  function renderPersonaBar() {
-    const wrap = document.getElementById("persona-switcher-list");
-    wrap.innerHTML = state.users
-      .map((u) => {
-        const isCurrent = state.currentUser && u.id === state.currentUser.id;
-        return `
-          <button
-            type="button"
-            id="switch-user-${escapeHtml(u.handle)}"
-            class="persona-chip ${isCurrent ? "active" : ""}"
-            data-userid="${escapeHtml(u.id)}"
-          >
-            <span class="avatar-dot" style="background:${escapeHtml(u.avatar_color)}"></span>
-            ${escapeHtml(u.display_name)}
-          </button>
-        `;
-      })
-      .join("");
-
-    wrap.querySelectorAll(".persona-chip").forEach((btn) => {
-      btn.addEventListener("click", () => switchActiveUser(btn.dataset.userid));
-    });
+  function renderHeaderUser() {
+    const pill = document.getElementById("auth-user-pill");
+    const u = state.currentUser;
+    if (!pill || !u) return;
+    pill.innerHTML = `
+      <span class="auth-user-dot" style="background:${escapeHtml(u.avatar_color)}"></span>
+      <span>${escapeHtml(u.display_name)}</span>
+      <span style="color:var(--ink-tertiary); font-weight:500;">@${escapeHtml(u.handle)}</span>
+    `;
   }
 
   function connectLiveReminderStream(userId) {
@@ -226,7 +266,8 @@
     }
     if (!("EventSource" in window) || !userId) return;
     try {
-      const es = new EventSource(`/api/users/${encodeURIComponent(userId)}/reminders/stream`);
+      const tokenQ = state.sessionToken ? `?token=${encodeURIComponent(state.sessionToken)}` : "";
+      const es = new EventSource(`/api/users/${encodeURIComponent(userId)}/reminders/stream${tokenQ}`);
       es.onmessage = async (ev) => {
         if (!ev.data) return;
         try {
@@ -239,18 +280,16 @@
     } catch (_) {}
   }
 
-  async function switchActiveUser(userId) {
-    const usersResp = await apiFetch("/api/users");
-    state.users = usersResp.users;
-    state.currentUser = state.users.find((u) => u.id === userId) || state.users[0];
-    try {
-      window.localStorage.setItem("kinvoice_last_user_id", state.currentUser.id);
-    } catch (_) {}
-    renderPersonaBar();
+  async function enterAuthenticatedSession(user) {
+    state.currentUser = user;
+    state.selectedPeerId = null;
+    showWorkspace();
+    renderHeaderUser();
     connectLiveReminderStream(state.currentUser.id);
 
     await Promise.all([
       loadSocialGraph(),
+      loadDirectory(state.directoryQuery || ""),
       loadCheckinState(),
       loadReminderSettings(),
       loadMemoriesAndPolicies(),
@@ -295,9 +334,7 @@
       .map((item) => {
         const p = item.peer;
         const selected = p.id === state.selectedPeerId;
-        const myTier = item.my_tier_for_peer;
-        const peerTier = item.peer_tier_for_me || "friend";
-        const isAsymmetric = myTier !== peerTier;
+        const myTier = item.my_tier_for_peer || "friend";
         return `
           <button
             type="button"
@@ -312,14 +349,7 @@
               </div>
               <div class="peer-item-meta">${escapeHtml(p.role_subtitle || p.timezone)}</div>
               <div class="asymmetry-line">
-                <span class="tier-tag tier-${escapeHtml(peerTier)}" title="Governs what ${escapeHtml(p.display_name)}'s twin shares with you">
-                  Their twin views you: ${escapeHtml(peerTier.replace("_", " "))}
-                </span>
-                ${
-                  isAsymmetric
-                    ? `<span class="tier-tag tier-${escapeHtml(myTier)}" title="How you classify them">You view them: ${escapeHtml(myTier.replace("_", " "))}</span>`
-                    : ""
-                }
+                <span class="tier-tag tier-${escapeHtml(myTier)}" title="How you classify them">You view them: ${escapeHtml(myTier.replace("_", " "))}</span>
               </div>
             </div>
           </button>
@@ -1143,7 +1173,7 @@
               <div style="flex:1; min-width:190px;">
                 <div style="font-weight:700;">${escapeHtml(p.display_name)}</div>
                 <div style="font-size:0.75rem; color:var(--ink-secondary); margin-bottom:0.35rem;">
-                  They classify you as: <strong>${escapeHtml((item.peer_tier_for_me || "—").replace("_", " "))}</strong>
+                  @${escapeHtml(p.handle)} · ${escapeHtml(p.role_subtitle || p.timezone || "")}
                 </div>
                 <input
                   type="text"
@@ -1180,9 +1210,22 @@
       });
     }
 
-    // 3. Discoverable unconnected users + outgoing pending
+    // 3. Directory search + outgoing pending
+    renderDirectoryResults();
+  }
+
+  async function loadDirectory(query = "") {
+    if (!state.currentUser) return;
+    state.directoryQuery = query;
+    const resp = await apiFetch(`/api/directory?q=${encodeURIComponent(query)}`);
+    state.directoryResults = resp.users || [];
+    renderDirectoryResults();
+  }
+
+  function renderDirectoryResults() {
     const discList = document.getElementById("discover-users-list");
-    const pendingOutHtml = state.graph.outgoing_pending
+    if (!discList) return;
+    const pendingOutHtml = (state.graph.outgoing_pending || [])
       .map(
         (item) => `
         <div class="connection-row">
@@ -1193,32 +1236,47 @@
       )
       .join("");
 
-    const discHtml = state.graph.discoverable
-      .map(
-        (u) => `
-        <div class="connection-row">
-          <div>
-            <strong>${escapeHtml(u.display_name)}</strong>
-            <div style="font-size:0.76rem; color:var(--ink-secondary);">${escapeHtml(u.role_subtitle)}</div>
+    const connectable = (state.directoryResults || []).filter(
+      (u) => u.connection_status === "NONE" || u.connection_status === "PENDING_IN"
+    );
+
+    const discHtml = connectable
+      .map((u) => {
+        if (u.connection_status === "PENDING_IN") {
+          return `
+            <div class="connection-row">
+              <div>
+                <strong>${escapeHtml(u.display_name)}</strong> <span style="font-size:0.76rem; color:var(--ink-tertiary);">@${escapeHtml(u.handle)}</span>
+                <div style="font-size:0.76rem; color:var(--ink-secondary);">${escapeHtml(u.location_area || u.role_subtitle || "")}</div>
+              </div>
+              <span class="tier-tag tier-family">Invited you (approve above)</span>
+            </div>
+          `;
+        }
+        return `
+          <div class="connection-row">
+            <div>
+              <strong>${escapeHtml(u.display_name)}</strong> <span style="font-size:0.76rem; color:var(--ink-tertiary);">@${escapeHtml(u.handle)}</span>
+              <div style="font-size:0.76rem; color:var(--ink-secondary);">${escapeHtml(u.location_area || u.role_subtitle || "")}</div>
+            </div>
+            <div style="display:flex; gap:0.45rem; align-items:center;">
+              <select class="select-input req-tier-sel" style="width:auto;">
+                <option value="family">Family · 家人</option>
+                <option value="close_friend">Close Friend · 密友</option>
+                <option value="friend" selected>Friend · 朋友</option>
+                <option value="colleague">Colleague · 同事</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm send-req-btn" data-peerid="${escapeHtml(u.id)}">
+                Connect
+              </button>
+            </div>
           </div>
-          <div style="display:flex; gap:0.45rem; align-items:center;">
-            <select class="select-input req-tier-sel" style="width:auto;">
-              <option value="family">Family · 家人</option>
-              <option value="close_friend">Close Friend · 密友</option>
-              <option value="friend" selected>Friend · 朋友</option>
-              <option value="colleague">Colleague · 同事</option>
-            </select>
-            <button type="button" class="btn btn-primary btn-sm send-req-btn" data-peerid="${escapeHtml(u.id)}">
-              Connect
-            </button>
-          </div>
-        </div>
-      `
-      )
+        `;
+      })
       .join("");
 
     discList.innerHTML =
-      pendingOutHtml + discHtml || `<p class="panel-desc">You are connected with everyone in the directory.</p>`;
+      pendingOutHtml + discHtml || `<p class="panel-desc">No matching unconnected people found.</p>`;
 
     discList.querySelectorAll(".send-req-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1229,8 +1287,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ addressee_id: btn.dataset.peerid, my_tier_for_peer }),
         });
-        await loadSocialGraph();
-        showToast("Connection invite sent! Switch to that user to approve.");
+        await Promise.all([loadSocialGraph(), loadDirectory(state.directoryQuery || "")]);
+        showToast("Connection invite sent!");
       });
     });
   }
@@ -1432,33 +1490,98 @@
       playAudioUrl(resp.audio_url, text);
     });
 
-    // New User Modal & Reset Demo
-    const modal = document.getElementById("new-user-modal");
-    document.getElementById("new-user-open-btn").addEventListener("click", () => modal.classList.add("open"));
-    document.getElementById("new-user-cancel-btn").addEventListener("click", () => modal.classList.remove("open"));
-    document.getElementById("new-user-form").addEventListener("submit", async (e) => {
+    // Auth Tabs, Sign In, Register, Sign Out & Directory Search
+    const authTabLogin = document.getElementById("auth-tab-login");
+    const authTabReg = document.getElementById("auth-tab-register");
+    const loginForm = document.getElementById("login-form");
+    const regForm = document.getElementById("register-form");
+    const loginErr = document.getElementById("login-error");
+    const regErr = document.getElementById("register-error");
+
+    authTabLogin.addEventListener("click", () => {
+      authTabLogin.classList.add("active");
+      authTabReg.classList.remove("active");
+      loginForm.classList.remove("hidden");
+      regForm.classList.add("hidden");
+      loginErr.classList.add("hidden");
+    });
+
+    authTabReg.addEventListener("click", () => {
+      authTabReg.classList.add("active");
+      authTabLogin.classList.remove("active");
+      regForm.classList.remove("hidden");
+      loginForm.classList.add("hidden");
+      regErr.classList.add("hidden");
+    });
+
+    loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      loginErr.classList.add("hidden");
+      const handle = document.getElementById("login-handle").value.trim();
+      const password = document.getElementById("login-password").value;
+      try {
+        const resp = await apiFetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, password }),
+        });
+        setSessionToken(resp.token);
+        e.target.reset();
+        await enterAuthenticatedSession(resp.user);
+        showToast(`Signed in as ${resp.user.display_name}!`);
+      } catch (err) {
+        loginErr.textContent = err.message;
+        loginErr.classList.remove("hidden");
+      }
+    });
+
+    regForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      regErr.classList.add("hidden");
       const payload = {
-        display_name: document.getElementById("new-user-name").value.trim(),
-        handle: document.getElementById("new-user-handle").value.trim(),
-        role_subtitle: document.getElementById("new-user-tz").value.trim(),
-        gender_hint: document.getElementById("new-user-gender").value,
-        preferred_lang: document.getElementById("new-user-lang").value,
+        display_name: document.getElementById("reg-display-name").value.trim(),
+        handle: document.getElementById("reg-handle").value.trim(),
+        password: document.getElementById("reg-password").value,
+        location_area: document.getElementById("reg-location").value.trim() || "San Francisco Bay Area, CA",
+        preferred_lang: document.getElementById("reg-lang").value,
+        timezone_str: document.getElementById("reg-timezone").value,
+        gender_hint: document.getElementById("reg-gender").value,
       };
       try {
-        const resp = await apiFetch("/api/users", {
+        const resp = await apiFetch("/api/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        modal.classList.remove("open");
+        setSessionToken(resp.token);
         e.target.reset();
-        await switchActiveUser(resp.user.id);
-        showToast(`Created account for ${resp.user.display_name}!`);
+        await enterAuthenticatedSession(resp.user);
+        showToast(`Welcome, ${resp.user.display_name}!`);
       } catch (err) {
-        showToast(`Could not create user: ${err.message}`);
+        regErr.textContent = err.message;
+        regErr.classList.remove("hidden");
       }
     });
+
+    document.getElementById("logout-btn").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/auth/logout", { method: "POST" });
+      } catch (_) {}
+      setSessionToken("");
+      state.currentUser = null;
+      document.getElementById("push-notification-card").classList.remove("visible");
+      showAuthGate();
+      showToast("Signed out.");
+    });
+
+    const dirSearchInput = document.getElementById("directory-search-input");
+    if (dirSearchInput) {
+      let dirTimer = null;
+      dirSearchInput.addEventListener("input", () => {
+        clearTimeout(dirTimer);
+        dirTimer = setTimeout(() => loadDirectory(dirSearchInput.value.trim()), 220);
+      });
+    }
 
     // Daily Reminder Schedule, Web Push & Interactive Notification Card
     document.getElementById("save-reminder-settings-btn").addEventListener("click", async () => {
@@ -1520,17 +1643,6 @@
       if (qIdx !== -1) {
         await resolveDeepLinkQuery(d.deep_link_path.slice(qIdx));
       }
-    });
-
-    document.getElementById("reset-demo-btn").addEventListener("click", async () => {
-      document.getElementById("push-notification-card").classList.remove("visible");
-      try {
-        window.localStorage.removeItem("kinvoice_last_user_id");
-      } catch (_) {}
-      const resp = await apiFetch("/api/demo/reset", { method: "POST" });
-      state.users = resp.users;
-      await switchActiveUser(state.users[0].id);
-      showToast("Demo data reset to fresh 4-user state.");
     });
   }
 

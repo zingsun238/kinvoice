@@ -3,7 +3,7 @@ enrolled bilingual voice profiles, group sharing rules, and realistic bilingual 
 
 from __future__ import annotations
 
-from . import ai_engine, db
+from . import ai_engine, auth, db
 
 
 def seed_if_empty(force_reset: bool = False) -> None:
@@ -34,6 +34,8 @@ def seed_if_empty(force_reset: bool = False) -> None:
     if db.list_users():
         return
 
+    default_pw_hash = auth.hash_password("1234")
+
     # 1. Create the 4 personas from the user's scenario
     cj = db.create_user(
         display_name="CJ",
@@ -49,6 +51,7 @@ def seed_if_empty(force_reset: bool = False) -> None:
             "en_family_opener": "Hey! Everything's warm and busy here — ",
             "zh_family_opener": "放心吧，我这边一切都挺好的！",
         },
+        password_hash=default_pw_hash,
     )
     dad = db.create_user(
         display_name="CJ's Dad (老爸)",
@@ -64,6 +67,7 @@ def seed_if_empty(force_reset: bool = False) -> None:
             "en_family_opener": "Doing great here at home — ",
             "zh_family_opener": "闺女/乖孙，家里一切都好着呢！",
         },
+        password_hash=default_pw_hash,
     )
     son = db.create_user(
         display_name="CJ's Son (Leo)",
@@ -75,6 +79,7 @@ def seed_if_empty(force_reset: bool = False) -> None:
         preferred_lang="bilingual",
         gender_hint="male",
         matched_voice="zh-CN-YunxiNeural",
+        password_hash=default_pw_hash,
     )
     jin = db.create_user(
         display_name="Jin",
@@ -86,6 +91,7 @@ def seed_if_empty(force_reset: bool = False) -> None:
         preferred_lang="bilingual",
         gender_hint="female",
         matched_voice="en-US-EmmaMultilingualNeural",
+        password_hash=default_pw_hash,
     )
 
     # 2. Pre-enroll distinct calibrated voice profiles so voice replies work out of the box
