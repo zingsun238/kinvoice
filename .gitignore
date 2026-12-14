@@ -1,0 +1,16 @@
+# Runtime & local persistence (SQLite DB, VAPID keys, audio caches)
+data/
+*.db
+*.db-shm
+*.db-wal
+vapid_keys.json
+*.wav
+*.mp3
+
+# Python & test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env

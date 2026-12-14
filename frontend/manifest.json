@@ -1,0 +1,18 @@
+{
+  "name": "KinVoice · 亲语 — Voice Memory & Virtual Twin",
+  "short_name": "KinVoice 亲语",
+  "description": "Personal biographer check-ins and relationship-aware voice virtual twins across time zones.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F9F5EE",
+  "theme_color": "#B14D35",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%23b14d35'/%3E%3Ctext x='96' y='130' font-size='98' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E亲%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KinVoice · 亲语 — Bilingual Voice Memory &amp; Virtual Twin</title>
+  <meta
+    name="description"
+    content="Register your voice, build personal life memories through casual bilingual (English &amp; Mandarin) check-ins, and stay connected across time zones with relationship-aware virtual twins."
+  />
+  <link
+    rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23b14d35'/%3E%3Ctext x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E亲%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#B14D35" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/index.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <h1 class="brand-title">KinVoice · 亲语</h1>
+        <span class="brand-subtitle">Voice Memory &amp; Relationship-Aware Virtual Twin</span>
+      </div>
+
+      <div class="persona-bar" aria-label="Active user switcher">
+        <span class="persona-bar-label">Logged in as:</span>
+        <div id="persona-switcher-list" class="persona-bar"></div>
+        <button id="new-user-open-btn" type="button" class="btn btn-secondary btn-sm">+ New User</button>
+        <button id="reset-demo-btn" type="button" class="btn btn-secondary btn-sm" title="Reset 4-user demo data">
+          Reset Demo
+        </button>
+      </div>
+    </div>
+
+    <nav class="nav-strip" aria-label="Primary workspace navigation">
+      <div class="nav-tabs" role="tablist">
+        <button id="tab-twin-chat" type="button" class="nav-tab active" data-view="view-twin-chat">
+          Talk to Twins · 找人聊天
+        </button>
+        <button id="tab-checkin" type="button" class="nav-tab" data-view="view-checkin">
+          Daily Check-In · 日常打卡
+          <span id="pending-loopback-badge" class="count-badge" style="display: none;">0</span>
+        </button>
+        <button id="tab-memories" type="button" class="nav-tab" data-view="view-memories">
+          Memories &amp; Rules · 记忆与权限
+        </button>
+        <button id="tab-voice-circle" type="button" class="nav-tab" data-view="view-voice-circle">
+          Voice &amp; Circle · 声音与关系网
+          <span id="pending-invite-badge" class="count-badge" style="display: none;">0</span>
+        </button>
+      </div>
+
+      <div class="system-meta">
+        <label style="display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer;">
+          <input id="autoplay-voice-toggle" type="checkbox" checked />
+          Auto-play Voice
+        </label>
+        <span>·</span>
+        <span id="ai-engine-status">Loading engine…</span>
+      </div>
+    </nav>
+  </header>
+
+  <main class="app-main">
+    <!-- VIEW 1: VIRTUAL TWIN CHAT -->
+    <section id="view-twin-chat" class="view-panel active" aria-labelledby="tab-twin-chat">
+      <div class="split-workspace">
+        <aside class="surface-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Your Circle · 已连接亲友</h2>
+              <p class="panel-desc">Chat anytime across time zones. Their twin answers using how <em>they</em> classify you.</p>
+            </div>
+          </div>
+          <div id="connected-peers-list" class="peer-list"></div>
+        </aside>
+
+        <div class="chat-shell">
+          <div id="twin-chat-topbar" class="chat-topbar">
+            <div class="chat-peer-summary">
+              <div id="chat-peer-avatar" class="avatar-circle" style="background: #888;">?</div>
+              <div>
+                <div id="chat-peer-title" style="font-weight: 700; font-size: 0.98rem;">Select a connection</div>
+                <div id="chat-peer-subtitle" style="font-size: 0.78rem; color: var(--ink-secondary);">—</div>
+              </div>
+            </div>
+            <div id="chat-acl-badge" class="acl-explainer">ACL Ready</div>
+          </div>
+
+          <div id="loopback-answered-banner" class="loopback-updates-bar" style="display: none;"></div>
+
+          <div id="twin-chat-stream" class="chat-stream"></div>
+
+          <div id="twin-quick-prompts" class="quick-prompts-strip"></div>
+
+          <form id="twin-chat-form" class="composer-bar">
+            <button id="twin-mic-btn" type="button" class="btn btn-mic" title="Record voice question (EN / 中文)">
+              Mic
+            </button>
+            <input
+              id="twin-chat-input"
+              type="text"
+              class="composer-input"
+              placeholder="Ask their virtual twin anything in English or 中文…"
+              autocomplete="off"
+            />
+            <button id="twin-send-btn" type="submit" class="btn btn-primary">Send</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: PERSONAL BIOGRAPHER DAILY CHECK-IN -->
+    <section id="view-checkin" class="view-panel" aria-labelledby="tab-checkin">
+      <div class="two-col-grid">
+        <div class="chat-shell" style="height: 640px;">
+          <div class="chat-topbar">
+            <div>
+              <h2 class="panel-title">Personal Biographer Check-In · 传记作家式日常访谈</h2>
+              <p class="panel-desc">
+                Interviews you like a life chronicler—weaving nearby news, follow-ups on past notes, and life chapters.
+              </p>
+            </div>
+            <button id="checkin-next-q-btn" type="button" class="btn btn-secondary btn-sm">
+              Next Angle · 换个访谈角度
+            </button>
+          </div>
+
+          <div class="biographer-subbar">
+            <div class="location-inline-bar">
+              <label for="checkin-location-input" style="font-weight: 600;">Nearby Area / City:</label>
+              <input
+                id="checkin-location-input"
+                type="text"
+                class="location-inline-input"
+                placeholder="City, State/Province, Country"
+              />
+              <button id="checkin-location-save-btn" type="button" class="btn btn-secondary btn-sm">
+                Update Area &amp; News
+              </button>
+            </div>
+            <div id="biographer-lens-bar" class="lens-chip-row" aria-label="Biographer interview lenses"></div>
+          </div>
+
+          <div id="checkin-chat-stream" class="chat-stream"></div>
+
+          <form id="checkin-form" class="composer-bar">
+            <button id="checkin-mic-btn" type="button" class="btn btn-mic" title="Speak your story (EN / 中文)">
+              Mic
+            </button>
+            <input
+              id="checkin-input"
+              type="text"
+              class="composer-input"
+              placeholder="Tell your story in English or 中文 — AI distills &amp; tiers your memories…"
+              autocomplete="off"
+            />
+            <button id="checkin-send-btn" type="submit" class="btn btn-primary">Save to Biography</button>
+          </form>
+        </div>
+
+        <aside class="surface-panel">
+          <div class="panel-header" style="margin-bottom: 0.65rem;">
+            <div>
+              <h2 class="panel-title">Daily Reminder &amp; Push · 每日提醒与免登录直达</h2>
+              <p class="panel-desc">
+                Sends today's biographer prompt to your lock screen—tap to answer directly without logging in.
+              </p>
+            </div>
+            <span id="web-push-status-badge" class="tier-tag tier-colleague">PWA Ready</span>
+          </div>
+
+          <div class="reminder-config-box">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.65rem; font-size: 0.82rem;">
+              <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; cursor: pointer;">
+                <input id="reminder-enabled-chk" type="checkbox" checked />
+                Daily Schedule On
+              </label>
+              <span class="tier-tag tier-family" title="Whenever any peer asks your twin an unanswered question, a notification fires immediately 24/7">
+                Peer Questions: Instant 24/7 · 亲友追问随时通知
+              </span>
+            </div>
+
+            <div class="reminder-inline-grid">
+              <input id="reminder-time-input" type="time" class="text-input" value="20:00" aria-label="Daily reminder time" />
+              <select id="reminder-tz-select" class="select-input" aria-label="Reminder timezone">
+                <option value="America/Los_Angeles">America/Los_Angeles (SF/Seattle)</option>
+                <option value="Asia/Shanghai">Asia/Shanghai (Beijing/Shanghai)</option>
+                <option value="America/New_York">America/New_York (Boston/NYC)</option>
+                <option value="America/Chicago">America/Chicago (Central)</option>
+                <option value="Europe/London">Europe/London (UK)</option>
+                <option value="Asia/Tokyo">Asia/Tokyo (Tokyo)</option>
+              </select>
+            </div>
+
+            <div class="reminder-actions-row">
+              <button id="save-reminder-settings-btn" type="button" class="btn btn-secondary btn-sm">
+                Save Schedule
+              </button>
+              <button id="enable-web-push-btn" type="button" class="btn btn-secondary btn-sm">
+                Enable Browser Push
+              </button>
+              <button id="send-test-reminder-btn" type="button" class="btn btn-primary btn-sm">
+                Send Test Notification · 发送测试通知
+              </button>
+            </div>
+
+            <div id="reminder-deliveries-list" style="display: flex; flex-direction: column; gap: 0.4rem;"></div>
+          </div>
+
+          <hr style="border: none; border-top: 1px solid var(--border-hairline); margin: 1.1rem 0;" />
+
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title" style="font-size: 0.96rem;">Today's Nearby &amp; Regional News · 今日身边话题灵感</h3>
+              <p class="panel-desc">
+                Live headlines around your city, state &amp; country. Click any story to have your biographer interview you on it.
+              </p>
+            </div>
+            <button id="refresh-area-news-btn" type="button" class="btn btn-secondary btn-sm">↻ Refresh</button>
+          </div>
+          <div id="area-news-topics-list" class="memo-list"></div>
+
+          <hr style="border: none; border-top: 1px solid var(--border-hairline); margin: 1.1rem 0;" />
+
+          <h3 class="panel-title" style="font-size: 0.94rem; margin-bottom: 0.35rem;">
+            Looped-Back Peer Questions · 亲友待答问题
+          </h3>
+          <div id="checkin-pending-list" class="memo-list"></div>
+
+          <hr style="border: none; border-top: 1px solid var(--border-hairline); margin: 1.1rem 0;" />
+
+          <h3 class="panel-title" style="font-size: 0.94rem; margin-bottom: 0.35rem;">Latest Extracted Memos</h3>
+          <div id="checkin-recent-extracted" class="memo-list">
+            <p class="panel-desc">Answer an interview prompt to see AI auto-tiering in action.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 3: MEMORY VAULT & GROUP SHARING RULES -->
+    <section id="view-memories" class="view-panel" aria-labelledby="tab-memories">
+      <div class="two-col-grid">
+        <div class="surface-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">My Memory Vault · 我的记忆库</h2>
+              <p class="panel-desc">Owned by you. Click any relationship tier on a memo to grant or revoke access.</p>
+            </div>
+          </div>
+
+          <form id="manual-memo-form" style="display: flex; gap: 0.5rem; margin-bottom: 1rem;">
+            <input
+              id="manual-memo-input"
+              type="text"
+              class="text-input"
+              placeholder="Write a quick memo (AI auto-applies your Tell / Don't Tell rules)…"
+            />
+            <button id="manual-memo-add-btn" type="submit" class="btn btn-primary">Add Memo</button>
+          </form>
+
+          <div id="memory-vault-list" class="memo-list"></div>
+        </div>
+
+        <div class="surface-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Group "Tell / Don't Tell" Rules · 分组告知规则</h2>
+              <p class="panel-desc">
+                Write special notes (English or 中文) on what to share or hide per group. Saving re-evaluates your memos.
+              </p>
+            </div>
+          </div>
+          <div id="group-policies-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: VOICE REGISTRATION & ASYMMETRIC SOCIAL CIRCLE -->
+    <section id="view-voice-circle" class="view-panel" aria-labelledby="tab-voice-circle">
+      <div class="two-col-grid">
+        <!-- Voice Enrollment Studio -->
+        <div class="surface-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Voice Registration · 双语声音注册</h2>
+              <p class="panel-desc">
+                Record a 5–10s bilingual sample to profile your pitch &amp; pace and store a reference WAV for cloning.
+              </p>
+            </div>
+            <span id="voice-enrolled-badge" class="tier-tag tier-close_friend">Enrolled</span>
+          </div>
+
+          <div class="script-box">
+            <div style="font-size: 0.75rem; font-weight: 700; color: var(--ink-tertiary); margin-bottom: 0.25rem;">
+              SUGGESTED BILINGUAL ENROLLMENT PHRASE
+            </div>
+            <div id="voice-script-prompt">
+              "Hi, I'm recording my voice so family and friends across time zones can catch up with me anytime. 今天天气真不错，很高兴在这里记录我的生活！"
+            </div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center;">
+            <button id="voice-record-btn" type="button" class="btn btn-primary">
+              Record My Voice (5–10s)
+            </button>
+            <span id="voice-record-timer" style="font-size: 0.84rem; color: var(--ink-secondary);"></span>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-tile">
+              <div class="metric-label">Fundamental Pitch</div>
+              <div id="metric-pitch" class="metric-val">— Hz</div>
+            </div>
+            <div class="metric-tile">
+              <div class="metric-label">Speaking Tempo</div>
+              <div id="metric-rate" class="metric-val">1.00x</div>
+            </div>
+            <div class="metric-tile">
+              <div class="metric-label">Matched Bilingual Voice</div>
+              <div id="metric-voice-id" class="metric-val" style="font-size: 0.8rem;">—</div>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="voice-select-override">Bilingual Neural Voice Timbre (EN + 中文)</label>
+            <div style="display: flex; gap: 0.5rem;">
+              <select id="voice-select-override" class="select-input"></select>
+              <button id="voice-save-calibrate-btn" type="button" class="btn btn-secondary">Apply Timbre</button>
+            </div>
+          </div>
+
+          <div class="field-group" style="margin-bottom: 0;">
+            <label class="field-label" for="voice-preview-input">Test Bilingual Voice Playback</label>
+            <div style="display: flex; gap: 0.5rem;">
+              <input
+                id="voice-preview-input"
+                type="text"
+                class="text-input"
+                value="Hey! 我这周刚去吃了一家很棒的中餐厅，周末有空一起聊聊！"
+              />
+              <button id="voice-test-btn" type="button" class="btn btn-secondary">▶ Play Voice</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Asymmetric Relationship Graph Manager -->
+        <div class="surface-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Connections &amp; Asymmetric Labels · 关系定义</h2>
+              <p class="panel-desc">
+                Each user independently labels every connection. Your label controls what <em>your</em> twin reveals to them.
+              </p>
+            </div>
+          </div>
+
+          <div id="incoming-requests-section" style="margin-bottom: 1rem; display: none;">
+            <h3 style="font-size: 0.88rem; margin: 0 0 0.5rem; color: var(--accent-clay);">
+              Pending Approval · 待批准连接
+            </h3>
+            <div id="incoming-requests-list"></div>
+          </div>
+
+          <h3 style="font-size: 0.88rem; margin: 0 0 0.5rem;">Connected People (How You Classify Them)</h3>
+          <div id="relationships-manage-list"></div>
+
+          <h3 style="font-size: 0.88rem; margin: 1.1rem 0 0.5rem;">Discover &amp; Connect Other Users</h3>
+          <div id="discover-users-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Create New User Modal -->
+  <div id="new-user-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="new-user-modal-title">
+    <div class="modal-dialog">
+      <h2 id="new-user-modal-title" class="panel-title" style="margin-bottom: 0.85rem;">Create New User Account</h2>
+      <form id="new-user-form">
+        <div class="field-group">
+          <label class="field-label" for="new-user-name">Display Name</label>
+          <input id="new-user-name" type="text" class="text-input" placeholder="e.g. Aunt Mei (梅姨)" required />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="new-user-handle">Handle (letters/numbers)</label>
+          <input id="new-user-handle" type="text" class="text-input" placeholder="e.g. mei" required />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="new-user-tz">Location &amp; Timezone Label</label>
+          <input id="new-user-tz" type="text" class="text-input" value="Shanghai · UTC+8" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="new-user-gender">Voice Range Hint</label>
+          <select id="new-user-gender" class="select-input">
+            <option value="female">Female Bilingual Voice</option>
+            <option value="male">Male Bilingual Voice</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="new-user-lang">Preferred Check-In Language</label>
+          <select id="new-user-lang" class="select-input">
+            <option value="bilingual">Bilingual (English + 中文)</option>
+            <option value="zh">Mandarin (中文)</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 0.55rem; margin-top: 1rem;">
+          <button id="new-user-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="new-user-submit-btn" type="submit" class="btn btn-primary">Create &amp; Switch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="push-notification-card" class="push-lockscreen-card" role="alertdialog" aria-labelledby="push-card-title">
+    <div class="push-card-head">
+      <span id="push-card-app-line">KINVOICE · PUSH REMINDER</span>
+      <button id="push-card-close-btn" type="button" class="btn btn-secondary btn-sm" style="padding: 0.1rem 0.45rem;">
+        ✕
+      </button>
+    </div>
+    <div id="push-card-title" class="push-card-title"></div>
+    <div id="push-card-body" class="push-card-body"></div>
+    <div style="display: flex; gap: 0.5rem; margin-top: 0.2rem;">
+      <button id="push-card-open-btn" type="button" class="btn btn-primary btn-sm" style="flex: 1;">
+        Tap Notification to Answer · 点击直接回答 →
+      </button>
+    </div>
+  </div>
+
+  <div id="toast-banner" class="toast-banner" role="status" aria-live="polite"></div>
+  <audio id="shared-audio-player" style="display: none;"></audio>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
