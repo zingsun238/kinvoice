@@ -1,3 +1,13 @@
+---
+title: KinVoice · 亲语
+emoji: 🎙️
+colorFrom: red
+colorTo: yellow
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # KinVoice · 亲语
 
 Bilingual (English + Mandarin) **Voice Memory, Personal Biographer & Relationship-Aware Virtual Twin** web app (PWA).
