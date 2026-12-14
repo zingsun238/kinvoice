@@ -30,21 +30,24 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000
 
 Open `http://localhost:8000`. By default, KinVoice uses local SQLite (`data/voice_memory_twin.db`) and the Zero-Key Local Bilingual AI engine. Optionally set `GEMINI_API_KEY` for `gemini-2.5-flash` responses.
 
-## Free Permanent Cloud Deployment (Hugging Face Spaces + Firebase Firestore)
+## Free Permanent Cloud Deployment (Google Cloud Run + Firebase Firestore)
 
-This combination is **\$0/month (no credit card required)**, gives **16 GB RAM** for bilingual voice STT, and stores all memories permanently in **Firebase Cloud Firestore**:
+Runs in the **Always-Free** tier (\$0/month within Google Cloud's 2M requests + 360k GB-sec/month quota, billing card required on file) with **2 GB RAM** for `faster-whisper` bilingual STT and permanent **Firebase Cloud Firestore** storage:
 
-1. **Create a Firebase Project (Free Spark Plan)**:
-   - Go to [console.firebase.google.com](https://console.firebase.google.com) -> Create project -> **Build -> Firestore Database -> Create database** (Production or Test mode).
-   - Go to **Project Settings -> Service Accounts -> Generate new private key** and copy the JSON contents.
-2. **Create a Hugging Face Docker Space**:
-   - Go to [huggingface.co/new-space](https://huggingface.co/new-space) -> choose **Docker** SDK (Blank) -> Create Space.
-   - Push this repository to your Space (the included `Dockerfile` already exposes port `7860`).
-3. **Add Space Secret**:
-   - In your Space **Settings -> Variables and secrets**, add a **Secret** named `FIREBASE_SERVICE_ACCOUNT_JSON` with the Firebase Service Account JSON.
-   - *(Optional)* Add `GEMINI_API_KEY` for Gemini Flash dialogue.
-4. **Install on iPhone**:
-   - Open `https://<your-hf-username>-kinvoice.hf.space` in **Safari** on your iPhone -> tap **Share (`↑`) -> Add to Home Screen** -> open from Home Screen -> tap **Enable Browser Push**.
+1. **Enable Billing & Firestore in Your Firebase / Google Cloud Project**:
+   - In [console.firebase.google.com](https://console.firebase.google.com), create your project and **Build -> Firestore Database -> Create database** (Production mode).
+   - Ensure a billing account is linked to the same Google Cloud project at [console.cloud.google.com/run](https://console.cloud.google.com/run).
+2. **Deploy Directly from GitHub (`zingsun238/kinvoice`)**:
+   - Open [console.cloud.google.com/run](https://console.cloud.google.com/run) -> **Create Service** (or **Deploy container -> Service**).
+   - Choose **Continuously deploy from a repository (Source)** -> click **Set up with Cloud Build** -> connect **`zingsun238/kinvoice`** (`main` branch, Build Type: **Dockerfile**).
+   - Under **Container(s), Volumes, Networking, Security**:
+     - **Container port**: `7860`
+     - **Memory**: `2 GiB` (supports `faster-whisper` EN+ZH speech-to-text)
+     - **Environment variables**: set `USE_FIRESTORE=1` (uses Cloud Run's built-in Application Default Credentials to talk to Firestore in the same project—no JSON key needed!), and optionally `GEMINI_API_KEY`.
+   - Under **Authentication**: select **Allow unauthenticated invocations** (so your iPhone & family can open the URL).
+   - Click **Create**.
+3. **Install on iPhone**:
+   - Open the generated `https://kinvoice-xxxx.run.app` URL in **Safari** on your iPhone -> tap **Share (`↑`) -> Add to Home Screen** -> open **KinVoice 亲语** from Home Screen -> tap **Enable Browser Push**.
 
 ## Run Tests
 

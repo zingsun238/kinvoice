@@ -27,6 +27,8 @@ def utc_now_iso() -> str:
 
 
 def is_firestore_configured() -> bool:
+    if os.environ.get("USE_FIRESTORE", "").strip().lower() in ("1", "true", "yes"):
+        return True
     return bool(
         os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
         or os.environ.get("FIREBASE_CREDENTIALS_PATH", "").strip()
